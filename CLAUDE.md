@@ -33,7 +33,7 @@ cargo clippy
 
 `cargo check` and `cargo clippy` don't link, so they work without OIDN installed as long as `OIDN_DIR` is set to anything (`OIDN_DIR=/nonexistent cargo check`). `cargo test` and `cargo run` need the real library.
 
-CI (`.github/workflows/test.yml`) also runs `cargo fmt -- --check` and `cargo clippy -- -D warnings`. The code currently passes neither, so failures there are not necessarily from your change. Running `cargo fmt` reformats many unrelated files.
+CI (`.github/workflows/test.yml`) also runs `cargo fmt -- --check` and `cargo clippy -- -D warnings`. The code is formatted, but clippy with `-D warnings` still fails on existing code, so clippy errors are not necessarily from your change.
 
 There is no image file output: the result is only shown in the window. While rendering, hold `n` for normals, `a` for albedo, `d` for the debug buffer. To visualise a value, call one of the `debug_write_pixel*` functions in `renderer.rs`; the `_on_bounce` variants write only at a given bounce. They index rows by image height, so use a square image.
 
