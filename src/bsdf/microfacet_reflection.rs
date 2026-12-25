@@ -57,7 +57,9 @@ impl BXDFtrait for MicrofacetReflection {
 
         let wh = wh.normalize();
 
-        let f = self.fresnel.evaluate(wi.dot(&face_forward(wh, Vector3::new(0.0, 0.0, 1.0))));
+        let f = self
+            .fresnel
+            .evaluate(wi.dot(&face_forward(wh, Vector3::new(0.0, 0.0, 1.0))));
 
         self.reflectance_color * self.distribution.d(wh) * self.distribution.g(wo, wi) * f
             / (4.0 * cos_theta_i * cos_theta_o)
@@ -87,9 +89,7 @@ impl BXDFtrait for MicrofacetReflection {
             return (Vector3::zeros(), 0.0, Vector3::zeros());
         }
 
-        let wh = self
-            .distribution
-            .sample_wh(wo, sample_2);
+        let wh = self.distribution.sample_wh(wo, sample_2);
 
         if wo.dot(&wh) < 0.0 {
             return (Vector3::zeros(), 0.0, Vector3::zeros());

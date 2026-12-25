@@ -18,9 +18,9 @@ use ggez::graphics::{self, Color, DrawParam, ImageEncodingFormat, ImageFormat};
 use ggez::input::keyboard;
 use ggez::input::keyboard::KeyCode;
 use ggez::winit::dpi::LogicalSize;
+use ggez::winit::keyboard::Key;
 use ggez::{event, GameError};
 use ggez::{Context, GameResult};
-use ggez::winit::keyboard::Key;
 use nalgebra::{Point2, Vector2};
 use yaml_rust::YamlLoader;
 
@@ -115,9 +115,15 @@ impl event::EventHandler for MainState {
             self.redraw = true;
         }
 
-        self.debug_normals = ctx.keyboard.is_logical_key_pressed(&Key::Character("n".into()));
-        self.debug_albedo = ctx.keyboard.is_logical_key_pressed(&Key::Character("a".into()));
-        self.debug_buffer = ctx.keyboard.is_logical_key_pressed(&Key::Character("d".into()));
+        self.debug_normals = ctx
+            .keyboard
+            .is_logical_key_pressed(&Key::Character("n".into()));
+        self.debug_albedo = ctx
+            .keyboard
+            .is_logical_key_pressed(&Key::Character("a".into()));
+        self.debug_buffer = ctx
+            .keyboard
+            .is_logical_key_pressed(&Key::Character("d".into()));
 
         let message = self.receiver.try_recv();
         if let Ok(message) = message {

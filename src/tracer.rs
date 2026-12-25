@@ -8,7 +8,10 @@ use crate::helpers::{offset_ray_origin, power_heuristic};
 use crate::lights::{Light, LightTrait};
 use crate::materials::MaterialTrait;
 use crate::objects::ObjectTrait;
-use crate::renderer::{check_intersect_scene, check_light_visible, debug_write_pixel_f64_on_bounce, debug_write_pixel_on_bounce, Ray, SampleResult, Settings, CURRENT_BOUNCE};
+use crate::renderer::{
+    check_intersect_scene, check_light_visible, debug_write_pixel_f64_on_bounce,
+    debug_write_pixel_on_bounce, Ray, SampleResult, Settings, CURRENT_BOUNCE,
+};
 use crate::scene::Scene;
 use crate::surface_interaction::{Interaction, SurfaceInteraction};
 use crate::SobolSampler;
@@ -114,7 +117,8 @@ pub fn trace(
         };
 
         // russian roulette termination
-        let rr_contribution: Vector3<f64> = contribution.component_mul(&Vector3::new(eta_scale, eta_scale, eta_scale));
+        let rr_contribution: Vector3<f64> =
+            contribution.component_mul(&Vector3::new(eta_scale, eta_scale, eta_scale));
         if rr_contribution.max() < 1.0 && bounce > 3 {
             let q = (1.0 - contribution.max()).max(0.0);
             if sampler.get_1d() < q {

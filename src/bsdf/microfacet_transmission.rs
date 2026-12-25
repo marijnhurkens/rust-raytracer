@@ -6,9 +6,9 @@ use crate::bsdf::helpers::{abs_cos_theta, cos_theta, same_hemisphere};
 use crate::bsdf::microfacet_reflection::MicrofacetReflection;
 use crate::bsdf::{BXDFtrait, BXDFTYPES};
 use crate::helpers::{face_forward, refract, vector_reflect};
+use crate::renderer::debug_write_pixel_f64_on_bounce;
 use nalgebra::{Point2, Vector3};
 use num_traits::Zero;
-use crate::renderer::debug_write_pixel_f64_on_bounce;
 
 #[derive(Debug, Copy, Clone)]
 pub struct MicrofacetTransmission {
@@ -88,7 +88,7 @@ impl BXDFtrait for MicrofacetTransmission {
                 * factor
                 * factor
                 / (cos_theta_i * cos_theta_o * sqrt_denom * sqrt_denom))
-            .abs()
+                .abs()
     }
 
     fn pdf(&self, wo: Vector3<f64>, wi: Vector3<f64>) -> f64 {

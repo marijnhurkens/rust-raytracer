@@ -15,11 +15,7 @@ pub struct GlassMaterial {
 }
 
 impl GlassMaterial {
-    pub fn new(
-        ior: f64,
-        reflection_color: Vector3<f64>,
-        refraction_color: Vector3<f64>,
-    ) -> Self {
+    pub fn new(ior: f64, reflection_color: Vector3<f64>, refraction_color: Vector3<f64>) -> Self {
         GlassMaterial {
             ior,
             reflection_color,

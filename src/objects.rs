@@ -18,10 +18,10 @@ use crate::objects::triangle::Triangle;
 use crate::renderer;
 use crate::surface_interaction::{Interaction, SurfaceInteraction};
 
-pub mod triangle;
-pub mod sphere;
 pub mod plane;
 pub mod rectangle;
+pub mod sphere;
+pub mod triangle;
 //pub mod cube;
 //pub mod rectangle;
 

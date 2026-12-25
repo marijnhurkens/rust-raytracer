@@ -8,8 +8,8 @@ use crate::bsdf::helpers::microfacet_distribution::{
 use crate::bsdf::lambertian::Lambertian;
 use crate::bsdf::microfacet_reflection::MicrofacetReflection;
 use crate::bsdf::microfacet_transmission::MicrofacetTransmission;
-use crate::bsdf::rough_dielectric::RoughDielectric;
 use crate::bsdf::oren_nayar::OrenNayar;
+use crate::bsdf::rough_dielectric::RoughDielectric;
 use crate::bsdf::specular_reflection::SpecularReflection;
 use crate::bsdf::specular_transmission::{SpecularTransmission, TransportMode};
 use crate::bsdf::{Bsdf, Bxdf};
@@ -51,7 +51,7 @@ impl MaterialTrait for UberMaterial {
         let mut bsdf = si.bsdf.unwrap_or(Bsdf::new(*si, None));
 
         if !self.diffuse.is_zero() {
-             bsdf.add(Bxdf::Lambertian(Lambertian::new(self.diffuse)));
+            bsdf.add(Bxdf::Lambertian(Lambertian::new(self.diffuse)));
         }
 
         // Dielectric lobes:

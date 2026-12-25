@@ -260,8 +260,7 @@ mod tests {
         let u1 = 0.5;
         let u2 = 0.5;
 
-        let wh =
-            TrowbridgeReitzDistribution::trowbridge_reitz_sample(wi, alpha_x, alpha_y, u1, u2);
+        let wh = TrowbridgeReitzDistribution::trowbridge_reitz_sample(wi, alpha_x, alpha_y, u1, u2);
 
         assert!((wh.norm() - 1.0).abs() < 1e-6);
         assert!(wh.z > 0.0); // Should be in upper hemisphere relative to surface normal (0,0,1) implied by construction

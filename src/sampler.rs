@@ -1,10 +1,10 @@
-use std::f64::consts::PI;
-use std::sync::Arc;
 use lazy_static::lazy_static;
 use nalgebra::{Point2, Point3};
 use rand::*;
 use sobol::params::JoeKuoD6;
 use sobol::Sobol;
+use std::f64::consts::PI;
+use std::sync::Arc;
 
 use crate::camera::{Camera, CameraSample};
 use crate::renderer::Ray;

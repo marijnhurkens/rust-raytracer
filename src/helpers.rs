@@ -2,7 +2,9 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use std::ops::{Mul, Sub, SubAssign};
 
 use nalgebra::indexing::MatrixIndex;
-use nalgebra::{ArrayStorage, ClosedSubAssign, Point2, Point3, RealField, Scalar, Vector2, Vector3, U1, U3};
+use nalgebra::{
+    ArrayStorage, ClosedSubAssign, Point2, Point3, RealField, Scalar, Vector2, Vector3, U1, U3,
+};
 use rand::{rng, Rng};
 use yaml_rust::Yaml;
 
@@ -16,11 +18,11 @@ impl<T: Copy + Scalar + Mul<Output = T> + Sub<Output = T>> Bounds<T> {
     pub fn width(&self) -> T {
         self.p_max.x - self.p_min.x
     }
-    
+
     pub fn height(&self) -> T {
         self.p_max.y - self.p_min.y
     }
-    
+
     pub fn area(&self) -> T {
         self.width() * self.height()
     }
@@ -146,7 +148,6 @@ pub fn refract(
     let cos_theta_t = (1.0 - sin_2_theta_t).sqrt();
 
     Some(ior * -angle_of_incidence + (ior * cos_theta_i - cos_theta_t) * normal)
-
 }
 
 pub fn yaml_array_into_point2(array: &Yaml) -> Point2<u32> {

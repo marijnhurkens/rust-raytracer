@@ -21,8 +21,8 @@ impl LightTrait for AreaLight {
     }
 
     fn emitting(&self, interaction: &SurfaceInteraction, w: Vector3<f64>) -> Vector3<f64> {
-       if interaction.shading_normal.dot(&w) > 0.0 {
-           self.intensity
+        if interaction.shading_normal.dot(&w) > 0.0 {
+            self.intensity
         } else {
             Vector3::zeros()
         }
@@ -39,7 +39,9 @@ impl LightTrait for AreaLight {
         let wi = (light_interaction.point - surface_interaction.point).normalize();
 
         let pdf = self.object.pdf(&surface_interaction.into(), wi);
-        if pdf == 0.0 || (light_interaction.point - surface_interaction.point).magnitude_squared() == 0.0 {
+        if pdf == 0.0
+            || (light_interaction.point - surface_interaction.point).magnitude_squared() == 0.0
+        {
             return LightIrradianceSample {
                 point: light_interaction.point,
                 wi,

@@ -203,8 +203,7 @@ impl Film {
                     // convert to local bucket coordinates
                     let bucket_x = x as u32 - bucket.pixel_bounds.p_min.x;
                     let bucket_y = y as u32 - bucket.pixel_bounds.p_min.y;
-                    let pixel_index =
-                        (bucket_x + bucket.pixel_bounds.width() * bucket_y) as usize;
+                    let pixel_index = (bucket_x + bucket.pixel_bounds.width() * bucket_y) as usize;
 
                     bucket.pixels[pixel_index].sum_radiance += sample.radiance * filter_weight;
                     bucket.pixels[pixel_index].sum_weight += filter_weight;

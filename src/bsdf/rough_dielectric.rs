@@ -1,5 +1,6 @@
 use nalgebra::{Point2, Vector3};
 
+use super::helpers::microfacet_distribution::TrowbridgeReitzDistribution;
 use crate::bsdf::helpers::fresnel::{FresnelDielectric, FresnelTrait};
 use crate::bsdf::helpers::{cos_theta, same_hemisphere};
 use crate::bsdf::microfacet_reflection::MicrofacetReflection;
@@ -7,7 +8,6 @@ use crate::bsdf::microfacet_transmission::MicrofacetTransmission;
 use crate::bsdf::specular_transmission::TransportMode;
 use crate::bsdf::{BXDFtrait, BXDFTYPES};
 use crate::renderer::{debug_write_pixel_f64_on_bounce, debug_write_pixel_on_bounce};
-use super::helpers::microfacet_distribution::TrowbridgeReitzDistribution;
 
 /// Rough dielectric BSDF that couples reflection and transmission via Fresnel.
 ///
@@ -34,7 +34,13 @@ impl RoughDielectric {
 
         RoughDielectric {
             r: MicrofacetReflection::new(reflectance_color, distribution, fresnel),
-            t: MicrofacetTransmission::new(transmittance_color, distribution, fresnel, eta_a, eta_b),
+            t: MicrofacetTransmission::new(
+                transmittance_color,
+                distribution,
+                fresnel,
+                eta_a,
+                eta_b,
+            ),
             eta_a,
             eta_b,
             fresnel,
@@ -67,7 +73,6 @@ impl BXDFtrait for RoughDielectric {
     fn pdf(&self, wo: Vector3<f64>, wi: Vector3<f64>) -> f64 {
         let fr = self.fresnel_at_wo(wo);
 
-
         if same_hemisphere(wo, wi) {
             fr * self.r.pdf(wo, wi)
         } else {
@@ -75,12 +80,14 @@ impl BXDFtrait for RoughDielectric {
         }
     }
 
-    fn sample_f(&self, sample_2: Point2<f64>, wo: Vector3<f64>) -> (Vector3<f64>, f64, Vector3<f64>) {
+    fn sample_f(
+        &self,
+        sample_2: Point2<f64>,
+        wo: Vector3<f64>,
+    ) -> (Vector3<f64>, f64, Vector3<f64>) {
         let fr = self.fresnel_at_wo(wo);
 
-
-
-       // Use sample_2.x to choose reflection vs transmission,
+        // Use sample_2.x to choose reflection vs transmission,
         //and remap to [0,1) for the selected lobe.
         if sample_2.x < fr {
             let u = Point2::new((sample_2.x / fr).min(1.0 - f64::EPSILON), sample_2.y);
@@ -103,4 +110,3 @@ impl BXDFtrait for RoughDielectric {
         }
     }
 }
-

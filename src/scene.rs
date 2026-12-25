@@ -1,4 +1,5 @@
 use bvh::bvh::Bvh;
+use image::codecs::avif::ColorSpace;
 use image::ImageReader;
 use indicatif::ProgressBar;
 use nalgebra::{Matrix3, Matrix4, Point3, Rotation3, Translation3, Vector3};
@@ -7,10 +8,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
-use image::codecs::avif::ColorSpace;
 use tobj::{LoadOptions, Mesh};
 use yaml_rust::YamlLoader;
 
+use crate::film::srgb_to_xyz;
 use crate::helpers::yaml_array_into_vector3;
 use crate::lights::area::AreaLight;
 use crate::lights::distant::DistantLight;
@@ -21,6 +22,7 @@ use crate::materials::glass::GlassMaterial;
 use crate::materials::matte::MatteMaterial;
 use crate::materials::mirror::MirrorMaterial;
 use crate::materials::plastic::PlasticMaterial;
+use crate::materials::uber::UberMaterial;
 use crate::materials::Material;
 use crate::objects::plane::Plane;
 use crate::objects::rectangle::Rectangle;
@@ -28,8 +30,6 @@ use crate::objects::sphere::Sphere;
 use crate::objects::triangle::Triangle;
 use crate::objects::{ArcObject, ObjectTrait};
 use crate::{yaml_array_into_point3, Object};
-use crate::film::srgb_to_xyz;
-use crate::materials::uber::UberMaterial;
 
 pub struct Scene {
     pub bg_color: Vector3<f64>,
@@ -67,7 +67,7 @@ impl Scene {
             let world_model_file = path.join(Path::new(filename));
             let up_axis = scene_yaml["world"]["up_axis"].as_str().unwrap();
             load_model(world_model_file.as_path(), up_axis)
-               // (Vec::new(), Vec::<Arc<Mesh>>::new())
+            // (Vec::new(), Vec::<Arc<Mesh>>::new())
         } else {
             (vec![], vec![])
         };
@@ -124,7 +124,7 @@ impl Scene {
 
                 let light_sphere = ArcObject(Arc::new(Object::Sphere(Sphere::new(
                     l_pos,
-                    l_radius-0.001,
+                    l_radius - 0.001,
                     vec![Arc::new(Material::Matte(MatteMaterial::new(
                         Vector3::repeat(0.9),
                         20.0,
@@ -162,22 +162,22 @@ impl Scene {
             lights.push(Arc::new(infinite_light));
         }
 
-       //  let sphere = ArcObject(Arc::new(Object::Sphere(Sphere::new(
-       //      Point3::new(0.62, -0.2, 1.2),
-       //      0.5,
-       //      vec![Arc::new(
-       //          Material::Uber(UberMaterial::new(
-       //              Vector3::repeat(0.0),
-       //              Vector3::repeat(0.0),
-       //              Vector3::repeat(1.0),
-       //              0.09,
-       //              1.5
-       //          ))
-       //      )],
-       //      None,
-       //  ))));
-       //
-       // objects.push(sphere);
+        //  let sphere = ArcObject(Arc::new(Object::Sphere(Sphere::new(
+        //      Point3::new(0.62, -0.2, 1.2),
+        //      0.5,
+        //      vec![Arc::new(
+        //          Material::Uber(UberMaterial::new(
+        //              Vector3::repeat(0.0),
+        //              Vector3::repeat(0.0),
+        //              Vector3::repeat(1.0),
+        //              0.09,
+        //              1.5
+        //          ))
+        //      )],
+        //      None,
+        //  ))));
+        //
+        // objects.push(sphere);
 
         // let floor = ArcObject(Arc::new(Object::Plane(Plane::new(
         //     Point3::new(0.0, -0.5, 0.0),
@@ -191,7 +191,6 @@ impl Scene {
         // ))));
         //
         // objects.push(floor);
-
 
         // Build scene
         println!("Building BVH...");
@@ -247,15 +246,17 @@ fn load_model(model_file: &Path, _up_axis: &str) -> (Vec<ArcObject>, Vec<Arc<Mes
 
         let material = mesh.material_id.map(|material_id| &materials[material_id]);
 
-        let color = material.and_then(|m| m.diffuse.and_then(
-            |diffuse| {
-                Some(   srgb_to_xyz(Vector3::new(
-                    diffuse[0] as f64,
-                    diffuse[1] as f64,
-                    diffuse[2] as f64,
-                )))
-            }
-        )).unwrap_or(Vector3::repeat(0.8));
+        let color = material
+            .and_then(|m| {
+                m.diffuse.and_then(|diffuse| {
+                    Some(srgb_to_xyz(Vector3::new(
+                        diffuse[0] as f64,
+                        diffuse[1] as f64,
+                        diffuse[2] as f64,
+                    )))
+                })
+            })
+            .unwrap_or(Vector3::repeat(0.8));
 
         // let (is_emissive, emission) = if let Some(material) = material {
         //     let tf_param = material.unknown_param.get("Ke");
@@ -274,9 +275,9 @@ fn load_model(model_file: &Path, _up_axis: &str) -> (Vec<ArcObject>, Vec<Arc<Mes
         //     (false, Vector3::repeat(0.0))
         // };
 
-        let ior = material.and_then(|material| material.optical_density.and_then(
-            |ni| Some(ni as f64)
-        )).unwrap_or(1.5);
+        let ior = material
+            .and_then(|material| material.optical_density.and_then(|ni| Some(ni as f64)))
+            .unwrap_or(1.5);
 
         let roughness = if let Some(material) = material {
             material
@@ -305,20 +306,26 @@ fn load_model(model_file: &Path, _up_axis: &str) -> (Vec<ArcObject>, Vec<Arc<Mes
             (false, Vector3::repeat(0.0))
         };
 
-        let specular = material.and_then(|m| m.specular.and_then(
-            |specular| {
-                Some(Vector3::new(
-                    specular[0] as f64,
-                    specular[1] as f64,
-                    specular[2] as f64,
-                ))
-            }
-        )).unwrap_or(Vector3::repeat(0.0));
+        let specular = material
+            .and_then(|m| {
+                m.specular.and_then(|specular| {
+                    Some(Vector3::new(
+                        specular[0] as f64,
+                        specular[1] as f64,
+                        specular[2] as f64,
+                    ))
+                })
+            })
+            .unwrap_or(Vector3::repeat(0.0));
 
         let internal_material = Arc::new(Material::Uber(UberMaterial::new(
             color,
             specular,
-            if is_translucent { translucence } else { Vector3::repeat(0.0) },
+            if is_translucent {
+                translucence
+            } else {
+                Vector3::repeat(0.0)
+            },
             roughness,
             ior,
         )));

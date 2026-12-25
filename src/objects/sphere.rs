@@ -3,13 +3,13 @@ use crate::lights::Light;
 use crate::materials::Material;
 use crate::objects::ObjectTrait;
 use crate::renderer;
+use crate::renderer::debug_write_pixel_on_bounce;
 use crate::surface_interaction::{Interaction, SurfaceInteraction};
 use bvh::aabb::{Aabb, Bounded};
 use bvh::bounding_hierarchy::BHShape;
 use core::f64;
 use nalgebra::{Matrix, Point3, Vector2, Vector3};
 use std::sync::Arc;
-use crate::renderer::debug_write_pixel_on_bounce;
 
 // SPHERE
 #[derive(Debug, Clone)]
@@ -22,13 +22,18 @@ pub struct Sphere {
 }
 
 impl Sphere {
-    pub fn new(position: Point3<f64>, radius: f64, materials: Vec<Arc<Material>>, light: Option<Arc<Light>>) -> Self {
+    pub fn new(
+        position: Point3<f64>,
+        radius: f64,
+        materials: Vec<Arc<Material>>,
+        light: Option<Arc<Light>>,
+    ) -> Self {
         Sphere {
             position,
             radius,
             materials,
             node_index: 0,
-            light
+            light,
         }
     }
 

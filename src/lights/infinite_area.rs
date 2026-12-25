@@ -6,13 +6,12 @@ use image::Pixel;
 use image::{ImageBuffer, Rgb, RgbImage};
 use nalgebra::{Matrix3, Matrix4, Point2, Point3, Transform, Vector3};
 
+use crate::film::srgb_to_xyz;
 use crate::helpers::{get_random_in_unit_sphere, spherical_phi, spherical_theta};
 use crate::lights::{LightEmittingPdf, LightEmittingSample, LightIrradianceSample, LightTrait};
 use crate::renderer::Ray;
 use crate::surface_interaction::{Interaction, SurfaceInteraction};
 use crate::textures::mip_map::MipMap;
-use crate::film::srgb_to_xyz;
-
 
 #[derive(Debug)]
 pub struct InfiniteAreaLight {
@@ -39,7 +38,6 @@ impl LightTrait for InfiniteAreaLight {
         };
 
         self.environment_emitting(ray)
-
     }
 
     fn sample_irradiance(
@@ -115,9 +113,11 @@ impl InfiniteAreaLight {
     pub fn new(intensity: &Vector3<f64>, image: RgbImage, light_to_world: Matrix4<f64>) -> Self {
         let mut buffer = ImageBuffer::new(image.width(), image.height());
         for (x, y, pixel) in image.enumerate_pixels() {
-            let pixel_xyz = srgb_to_xyz(
-                Vector3::new(pixel[0] as f64 / 255.0, pixel[1] as f64/ 255.0, pixel[2] as f64/ 255.0)
-            );
+            let pixel_xyz = srgb_to_xyz(Vector3::new(
+                pixel[0] as f64 / 255.0,
+                pixel[1] as f64 / 255.0,
+                pixel[2] as f64 / 255.0,
+            ));
             let adjusted_pixel = Rgb([
                 ((pixel_xyz.x * intensity.x) * 255.0).min(255.0) as u8,
                 ((pixel_xyz.y * intensity.y) * 255.0).min(255.0) as u8,

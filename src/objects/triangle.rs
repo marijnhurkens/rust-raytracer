@@ -44,7 +44,6 @@ impl Triangle {
         let (p0, p1, p2) = Triangle::get_vertices(&mesh, v0_index, v1_index, v2_index);
         let (n0, n1, n2) = Triangle::get_normals(&mesh, v0_index, v1_index, v2_index);
 
-
         let (uv0, uv1, uv2) = if !mesh.texcoords.is_empty() {
             Triangle::get_uvs(&mesh, v0_index, v1_index, v2_index)
         } else {
@@ -217,7 +216,6 @@ impl ObjectTrait for Triangle {
         if t < f64::EPSILON {
             return None;
         }
-
 
         // // Compute triangle partial derivatives
         //     Vector3f dpdu, dpdv;
