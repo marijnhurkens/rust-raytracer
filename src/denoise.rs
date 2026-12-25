@@ -30,9 +30,10 @@ pub fn denoise(film: &mut Film) -> &mut Film {
         .collect();
     let mut filter_output = vec![0.0f32; input_img.len()];
 
-    let device = oidn::Device::new();
+    let device = oidn::Device::new().expect("Failed to create OIDN device");
 
-    oidn::RayTracing::new(&device)
+    oidn::RayTracing::try_new(&device)
+        .expect("Failed to create OIDN filter")
         .srgb(true)
         .albedo_normal(&albedo_map[..], &normal_map[..])
         .clean_aux(true)
@@ -41,7 +42,7 @@ pub fn denoise(film: &mut Film) -> &mut Film {
         .expect("Filter config error!");
 
     if let Err(e) = device.get_error() {
-        println!("Error denoising image: {}", e.1);
+        println!("Error denoising image: {e}");
     }
 
     film.image_buffer = ImageBuffer::from_raw(

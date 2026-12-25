@@ -15,9 +15,9 @@ jobs:
         run: |
           mkdir ~/oidn
           cd ~
-          wget -q -O oidn.tar.gz https://github.com/OpenImageDenoise/oidn/releases/download/v1.4.3/oidn-1.4.3.x86_64.linux.tar.gz
+          wget -q -O oidn.tar.gz https://github.com/RenderKit/oidn/releases/download/v2.5.1/oidn-2.5.1.x86_64.linux.tar.gz
           tar -xf oidn.tar.gz -C ~/oidn/
-          sudo cp -a ~/oidn/oidn-1.4.3.x86_64.linux/lib/. /usr/lib/
+          sudo cp -a ~/oidn/oidn-2.5.1.x86_64.linux/lib/. /usr/lib/
       - name: Install dependencies
         run: |
           sudo add-apt-repository -y "deb http://archive.ubuntu.com/ubuntu `lsb_release -sc` main universe restricted multiverse"
@@ -25,15 +25,15 @@ jobs:
           sudo apt-get install libsdl2-dev
       - name: Build
         run: |
-          export OIDN_DIR=~/oidn/oidn-1.4.3.x86_64.linux
+          export OIDN_DIR=~/oidn/oidn-2.5.1.x86_64.linux
           cargo build
       - name: Fmt
         run: cargo fmt -- --check
       - name: Clippy
         run: |
-          export OIDN_DIR=~/oidn/oidn-1.4.3.x86_64.linux
+          export OIDN_DIR=~/oidn/oidn-2.5.1.x86_64.linux
           cargo clippy -- -D warnings
       - name: Tests
         run: |
-          export OIDN_DIR=~/oidn/oidn-1.4.3.x86_64.linux
+          export OIDN_DIR=~/oidn/oidn-2.5.1.x86_64.linux
           cargo test --verbose
