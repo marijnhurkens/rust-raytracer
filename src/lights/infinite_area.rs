@@ -64,7 +64,7 @@ impl LightTrait for InfiniteAreaLight {
         };
 
         let pdf = if sin_theta != 0.0 {
-            self.environment_emitting(ray).max() / (2.0 * PI * PI * sin_theta)
+            1.0 / (2.0 * PI * PI * sin_theta)
         } else {
             0.0
         };
@@ -84,7 +84,14 @@ impl LightTrait for InfiniteAreaLight {
     }
 
     fn pdf_incidence(&self, interaction: &Interaction, wi: Vector3<f64>) -> f64 {
-        1.0
+        let w = self.world_to_light.transform_vector(&wi);
+        let sin_theta = spherical_theta(w).sin();
+
+        if sin_theta == 0.0 {
+            return 0.0;
+        }
+
+        1.0 / (2.0 * PI * PI * sin_theta)
     }
 
     fn pdf_emitting(&self, ray: Ray, light_normal: Vector3<f64>) -> LightEmittingPdf {
