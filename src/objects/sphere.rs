@@ -3,7 +3,7 @@ use crate::lights::Light;
 use crate::materials::Material;
 use crate::objects::ObjectTrait;
 use crate::renderer;
-use crate::renderer::debug_write_pixel_on_bounce;
+use crate::renderer::{Ray, debug_write_pixel_on_bounce};
 use crate::surface_interaction::{Interaction, SurfaceInteraction};
 use bvh::aabb::{Aabb, Bounded};
 use bvh::bounding_hierarchy::BHShape;
@@ -179,7 +179,21 @@ impl ObjectTrait for Sphere {
     }
 
     fn pdf(&self, interaction: &Interaction, wi: Vector3<f64>) -> f64 {
-        1.0 / self.area()
+        let ray = Ray {
+            point: interaction.point + wi * 1e-9,
+            direction: wi,
+        };
+
+        let intersect_object = self.test_intersect(ray);
+
+        if intersect_object.is_none() {
+            return 0.0;
+        }
+
+        let (_, surface_interaction) = intersect_object.unwrap();
+
+        nalgebra::distance_squared(&interaction.point, &surface_interaction.point)
+            / (surface_interaction.shading_normal.dot(&-wi).abs() * self.area())
     }
 
     fn area(&self) -> f64 {
