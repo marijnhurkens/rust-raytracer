@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raytracer bugs, explained visually</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .bugs { list-style: none; padding: 0; margin: 8px 0 0; max-width: none; }
+  .bugs li { display: grid; grid-template-columns: 2.2em 1fr; gap: 2px 8px; padding: 12px 0; border-top: 1px solid var(--rule); }
+  .bugs .n { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .bugs a { font-weight: 600; }
+  .bugs p { grid-column: 2; margin: 0; color: var(--ink-2); font-size: 15px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Raytracer bugs, explained visually</h1>
+  <p class="lede">One interactive page per bug from <a href="../bugs.md"><code>plans/bugs.md</code></a>. Each page lets you compare what the code does now with what it should do, and ends with a hint instead of a patch.</p>
+  <div class="legend"><span><i class="key got"></i>What the code does now</span><span><i class="key want"></i>What it should do</span></div>
+  <div id="list"></div>
+  <h2>Suggested order</h2>
+  <ol id="order"></ol>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+const SEE = {
+  1: 'A sphere light is almost equally bright at any distance.',
+  2: 'Sky-lit scenes are too dark, and bright and dark parts of the sky count the same.',
+  3: 'Lights seen in a mirror are twice as bright as they should be.',
+  4: 'Smooth, coloured materials turn dark as soon as roughness drops below 0.001.',
+  5: 'Lights behind frosted glass are too dim.',
+  6: 'Colours shift, and white walls turn blue over several bounces.',
+  7: 'The background and everything reflecting it gets an even glow.',
+  8: 'Half of the samples on a skewed light are thrown away.',
+  9: 'Dark patches on smooth concave areas. On convex ones the fix never kicks in.',
+  10: 'Brightness inside glass jumps between smooth and almost smooth.',
+  11: 'Rare, isolated, very bright pixels.',
+  12: 'Circles become ovals when the image is not square.',
+  13: 'Asking glass for a reflection gives you a refraction.',
+  14: 'Every matte material looks close to maximum roughness.',
+};
+const { el } = kit, link = b => el('a', { href: b[1] + '.html' }, b[2]);
+for (const g of ['Lights', 'BSDFs', 'Colour', 'Geometry and camera']) {
+  const ul = el('ul', { className: 'bugs' });
+  for (const b of kit.BUGS.filter(b => b[3] === g))
+    ul.append(el('li', {}, el('span', { className: 'n' }, String(b[0])), link(b), el('p', {}, SEE[b[0]])));
+  kit.$('#list').append(el('h2', {}, g), ul);
+}
+for (const [ns, why] of [
+  [[1, 2], 'Self-contained, large effect, and an exact answer to test against.'],
+  [[3, 13, 4], 'Same functions, and they affect each other. Test after each step.'],
+  [[5, 10], 'Transmission first, then radiance scaling.'],
+  [[6], 'It changes every image, which makes other comparisons harder.'],
+  [[7, 8, 9, 11, 12, 14], 'Any order.'],
+]) {
+  const li = el('li');
+  ns.forEach((n, i) => li.append(i ? ', ' : '', link(kit.BUGS[n - 1])));
+  li.append('. ' + why); kit.$('#order').append(li);
+}
+</script>
+</body>
+</html>

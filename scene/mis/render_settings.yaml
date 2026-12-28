@@ -1,6 +1,6 @@
 film:
-  image_width: 1000
-  image_height: 1000
+  image_width: 800
+  image_height: 800
   bucket_width: 128
   bucket_height: 128
   filter_radius: 1.8
@@ -16,7 +16,7 @@ camera:
   aperture: 0.0
   focal_distance: 0.0 # camera target is used if you do not provide this field
 sampler:
-  max_samples: 16
+  max_samples: 8
   method: sobol
 renderer:
   depth_limit: 5

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bug 7: distant light makes the whole sky glow</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>#now, #ok { outline: 1px solid var(--rule); }</style>
+</head>
+<body>
+<main>
+<h1>A distant light makes the whole sky glow</h1>
+<p class="lede">Add a distant light and the empty background turns grey, as if fog had been switched on. Mirrors and smooth glass pick up the same grey. In <code>buddha</code> this adds 0.5 on top of the environment map everywhere you can see sky.</p>
+<p class="where"><code>src/lights/distant.rs:62</code>, <code>environment_emitting</code>. Confidence: measured.</p>
+
+<figure class="fig">
+  <div class="controls" id="c1"></div>
+  <div class="cols">
+    <div><p class="pane-title"><i class="key got"></i>Now</p><canvas id="now" role="img" aria-label="Scene rendered as the code does now, with a glowing sky"></canvas></div>
+    <div><p class="pane-title"><i class="key want"></i>Correct</p><canvas id="ok" role="img" aria-label="Scene rendered correctly"></canvas></div>
+  </div>
+  <div class="reads" id="r1"></div>
+  <figcaption>Left ball matte, right ball a mirror, lit by a distant light from <code>buddha</code>'s direction <code>[0.4, 1.0, 0.4]</code>. Look at the sky and the mirror; the floor and the matte ball are identical in both. Simplified: light bounced between matte surfaces is left out, the gradient sky lights matte surfaces without shadows, and the light is drawn neutral grey.</figcaption>
+</figure>
+
+<h2>A light with exactly one direction</h2>
+<p>A distant light stands in for something very far away, such as the sun. All its light arrives along one direction. PBRT calls this a <em>delta light</em>: seen from the scene, it is an infinitely small point in the sky.</p>
+<p>A random ray that leaves the scene has zero chance of heading exactly for that point. The renderer handles this by never leaving it to chance: at every surface, <code>sample_irradiance</code> asks the light directly, and gets the one direction that counts.</p>
+
+<figure class="fig">
+  <div class="controls" id="c2"></div>
+  <div class="legend"><span><i class="key got"></i>Outer band: now</span><span><i class="key want"></i>Inner band: correct (empty)</span><span><i class="key light"></i>The light's one direction</span></div>
+  <canvas id="ray" role="img" aria-label="Draggable ray leaving the scene towards the sky"></canvas>
+  <div class="reads" id="r2"></div>
+  <figcaption>Drag the end of the ray around the sky. The bands show what <code>environment_emitting</code> answers for each direction: now, the light's full intensity everywhere; correct, nothing anywhere. That holds even when you aim straight at the light, because <code>sample_irradiance</code> already accounts for it.</figcaption>
+</figure>
+
+<h2>Where the glow gets in</h2>
+<p><code>environment_emitting</code> is PBRT's <code>Le</code>: the light a ray picks up when it leaves the scene without hitting anything. For an environment map that is a pixel of the map. For this light, the direction of the ray is ignored:</p>
+<pre><code>fn environment_emitting(&amp;self, ray: Ray) -&gt; Vector3&lt;f64&gt; {
+    <mark>self.intensity</mark>
+}</code></pre>
+<p>In <code>trace</code>, a ray that misses everything adds this for every light in the scene:</p>
+<pre><code>for light in &amp;scene.lights {
+    l += contribution.component_mul(&amp;light.environment_emitting(ray));
+}</code></pre>
+<p>That loop only runs on the first bounce or after a specular bounce (a perfect mirror or smooth glass). So the glow shows in the background and in shiny things, and matte surfaces stay correct. That makes it easy to mistake for a bright environment map.</p>
+
+<h2>How to investigate</h2>
+<p>Hint: what does the default <code>environment_emitting</code> in <code>LightTrait</code> (<code>src/lights.rs</code>) return, and which lights replace it?</p>
+<details><summary>What is the smallest scene that shows the bug?</summary><p>One distant light, no environment map, and a camera pointed at empty space. Every pixel should be black. A light of 0.5 gives 0.5 now.</p></details>
+<details><summary>In the correct picture the mirror shows no sun at all. Is that another bug?</summary><p>No. The light has no size, so there is nothing for the mirror to show: the reflected ray would have to hit an infinitely small point. If you want a visible sun, you need a light with a size, such as an area light, or a bright spot in the environment map.</p></details>
+<p><strong>Read:</strong> PBRT 12.4 (distant lights) and 12.6 (infinite area lights, where <code>Le</code> is introduced).</p>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(7);
+const { V, f, clamp } = kit, fmt2 = v => f(v, 2);
+const inten = kit.slider('#c1', { label: 'Distant light intensity', min: 0, max: 1.5, step: .05, value: .5, fmt: fmt2, on: upd });
+const env = kit.choice('#c1', { label: 'Environment map', options: [['none', 'No environment map'], ['grad', 'Gradient sky']], value: 'none', on: upd });
+
+/* ---- a tiny version of trace(): one distant light, optional gradient environment ---- */
+const LD = V.norm([.4, 1, .4]);                      // direction, as normalised in DistantLight::new
+const EYE = [0, 1.15, 5], balls = [{ c: [-1.15, 1, 0], mirror: false }, { c: [1.15, 1, 0], mirror: true }];
+const gradient = d => { const t = clamp(d[1] * 1.6 + .1); return [kit.lerp(.42, .05, t), kit.lerp(.38, .12, t), kit.lerp(.34, .32, t)]; };
+const ENV_AMBIENT = [.14, .17, .32];                 // stand-in for the gradient's light on matte surfaces
+function hit(o, d) {
+  let t = 1e9, r = null;
+  for (const b of balls) {
+    const oc = V.sub(o, b.c), B = V.dot(oc, d), D = B * B - V.dot(oc, oc) + 1; if (D < 0) continue;
+    const s = -B - Math.sqrt(D); if (s > 1e-4 && s < t) { t = s; const p = V.add(o, V.mul(d, s)); r = { p, n: V.sub(p, b.c), mirror: b.mirror, alb: [.75, .35, .22] }; }
+  }
+  if (d[1] < 0) { const s = -o[1] / d[1], p = V.add(o, V.mul(d, s)); if (s > 1e-4 && s < t && Math.hypot(p[0], p[2]) < 7) r = { p, n: [0, 1, 0], mirror: false, alb: [.5, .5, .5] }; }
+  return r;
+}
+/* what a ray picks up when it leaves the scene: sum of environment_emitting over all lights */
+const leave = (d, now) => { const e = env.value === 'grad' ? gradient(d) : [0, 0, 0], g = now ? inten.value : 0; return [e[0] + g, e[1] + g, e[2] + g]; };
+function trace(o, d, now) {
+  let c = 1;
+  for (let i = 0; i < 4; i++) {
+    const h = hit(o, d); if (!h) return V.mul(leave(d, now), c); // first bounce or after a mirror
+    if (h.mirror) { d = V.sub(d, V.mul(h.n, 2 * V.dot(d, h.n))); o = h.p; c *= .92; continue; }
+    const cos = Math.max(0, V.dot(h.n, LD)), lit = cos > 0 && !hit(V.add(h.p, V.mul(h.n, 1e-4)), LD) ? cos * inten.value / Math.PI : 0;
+    const amb = env.value === 'grad' ? ENV_AMBIENT : [0, 0, 0];
+    return V.mul(V.had(h.alb, V.add([lit, lit, lit], amb)), c);
+  }
+  return [0, 0, 0];
+}
+const shade = now => (px, py, w, h) => {
+  let s = [0, 0, 0];
+  for (const [a, b] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]])
+    s = V.add(s, trace(EYE, V.norm([((px + a) / w * 2 - 1) * .4 * w / h, (1 - (py + b) / h * 2) * .4, -1]), now));
+  return V.mul(s, .25);
+};
+const i1 = kit.image('#now', 330, 220, shade(true)), i2 = kit.image('#ok', 330, 220, shade(false));
+const a1 = kit.readout('#r1', 'Added to the sky, now', 'got'), a2 = kit.readout('#r1', 'Added to the sky, correct', 'want');
+
+/* ---- draggable ray ---- */
+const LA = Math.atan2(LD[1], Math.hypot(LD[0], LD[2])) * 180 / Math.PI;  // light's elevation
+const ang = kit.slider('#c2', { label: 'Ray direction (0° = right, 90° = up)', min: 0, max: 180, step: 1, value: 140, fmt: v => v + '°', on: upd });
+const H = w => clamp(w * .5, 210, 340);
+const geo = (w, h) => ({ ox: w / 2, oy: h - 30, R: Math.min(w / 2 - 26, h - 64) });
+const pol = (g, r, deg) => [g.ox + r * Math.cos(deg * Math.PI / 180), g.oy - r * Math.sin(deg * Math.PI / 180)];
+const ray = kit.canvas('#ray', H, (x, w, h, c) => {
+  const g = geo(w, h), { ox, oy, R } = g, arc = (r, col, wd) => { x.strokeStyle = col; x.lineWidth = wd; x.lineCap = 'butt'; x.beginPath(); x.arc(ox, oy, r, -Math.PI, 0); x.stroke(); };
+  x.globalAlpha = clamp(inten.value / 1.5) * .85 + (inten.value ? .15 : 0); arc(R, c.got, 14); x.globalAlpha = 1;
+  arc(R - 18, c.sunken, 14); arc(R - 25, c.want, 1); arc(R - 11, c.want, 1);
+  x.fillStyle = c.solid; x.fillRect(ox - R - 10, oy, 2 * R + 20, 8);
+  const [lx, ly] = pol(g, R + 14, LA), [mx, my] = pol(g, 26, LA); kit.arrow(x, lx, ly, mx, my, c.light, 3);
+  const lab = pol(g, R * .6, LA); kit.text(x, 'distant light', lab[0] + 12, lab[1], c.ink, { halo: c.surface });
+  const [ex, ey] = pol(g, R - 9, ang.value); kit.arrow(x, ox, oy, ex, ey, c.ink, 2.5); kit.dot(x, ex, ey, 8, c.ink, c.surface);
+  kit.dot(x, ox, oy, 5, c.ink, c.surface);
+  kit.text(x, 'a ray leaves the scene here', ox, oy + 20, c.ink2, { align: 'center', size: 13 });
+});
+kit.drag('#ray', (px, py) => { const cv = kit.$('#ray'), w = cv.clientWidth, g = geo(w, H(w)); ang.set(clamp(Math.round(Math.atan2(Math.max(0, g.oy - py), px - g.ox) * 180 / Math.PI), 0, 180)); });
+const b = [['Angle away from the light', null], ['environment_emitting, now', 'got'], ['environment_emitting, correct', 'want']].map(a => kit.readout('#r2', ...a));
+function upd() {
+  i1(); i2(); ray(); a1('+' + fmt2(inten.value)); a2('+0.00');
+  b[0](Math.abs(ang.value - LA).toFixed(0) + '°'); b[1](fmt2(inten.value)); b[2]('0.00');
+}
+upd();
+</script>
+</body>
+</html>

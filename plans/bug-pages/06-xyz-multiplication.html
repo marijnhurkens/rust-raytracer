@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bug 6: Colours are multiplied in XYZ</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .sw { height: 84px; border-radius: 8px; border: 1px solid var(--rule); }
+  .pick { display: flex; align-items: center; gap: 10px; font-size: 15px; }
+  .pick input { width: 52px; height: 34px; padding: 2px; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); cursor: pointer; }
+  .nums { width: 100%; margin-top: 10px; }
+  .nums td, .nums th { padding-right: 8px; }
+  .note { font-size: 15px; margin: 14px 0 0; min-height: 3.2em; }
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+</style>
+<main>
+  <h1>Colours are multiplied in XYZ</h1>
+  <p class="lede">The renderer stores surface colours as XYZ and multiplies them at every bounce. XYZ can add light but not
+    multiply it, so each bounce shifts the colour a little. White rooms turn blue, and saturated walls reflect colours they
+    should absorb.</p>
+  <p class="where"><code>src/scene.rs:252</code>, then every <code>component_mul</code> in <code>src/tracer.rs</code>. Confidence: measured.</p>
+
+  <figure class="fig">
+    <div class="controls" id="boxctl"></div>
+    <div class="cols">
+      <div><p class="pane-title"><i class="key got"></i>Now: multiplied in XYZ</p><canvas id="boxgot"></canvas></div>
+      <div><p class="pane-title"><i class="key want"></i>Correct: multiplied in linear RGB</p><canvas id="boxwant"></canvas></div>
+    </div>
+    <div class="reads" id="boxreads"></div>
+    <figcaption>A small path tracer running in this page. Both pictures use exactly the same light paths and differ only in how
+      colours are combined. The light, camera and red, green and blue paints come from <code>scene/cornell</code>, and the two spheres are added.
+      White defaults to 0.98, which is also in <code>cornell.mtl</code>. So is 0.80: with that
+      one, light fades after a few bounces and the shift is much harder to see.
+      The numbers are the average linear RGB of a patch in the middle of the back wall.</figcaption>
+  </figure>
+
+  <h2>Two surfaces in a row</h2>
+  <p>Take a light of <code>[1, 1, 1]</code> and let it bounce off surface A, then surface B. A pure red surface keeps all red light
+    and absorbs the rest, so red then red should still be full red. Red then green should be black.</p>
+  <figure class="fig">
+    <div class="presets" id="presets"></div>
+    <div class="controls">
+      <label class="pick"><input type="color" id="ca" value="#ff0000"> Surface A</label>
+      <label class="pick"><input type="color" id="cb" value="#ff0000"> Surface B</label>
+    </div>
+    <div class="cols">
+      <div><p class="pane-title"><i class="key got"></i>Now</p><div class="sw" id="sgot"></div>
+        <table class="nums"><tr><th>Red<th>Green<th>Blue<tr id="ngot"></table></div>
+      <div><p class="pane-title"><i class="key want"></i>Correct</p><div class="sw" id="swant"></div>
+        <table class="nums"><tr><th>Red<th>Green<th>Blue<tr id="nwant"></table></div>
+    </div>
+    <p class="note" id="clip" aria-live="polite"></p>
+    <figcaption>Numbers are linear RGB, before gamma. Conversions use the same matrices as <code>src/film.rs</code>.</figcaption>
+  </figure>
+
+  <h2>White is not neutral in XYZ</h2>
+  <p>A perfectly white surface reflects everything, so light should leave it unchanged however often it bounces. In RGB, white is
+    <code>(1, 1, 1)</code> and multiplying by it does nothing. In XYZ, white is about <code>(0.950, 1.000, 1.089)</code>. Every bounce
+    removes 5% of X and adds 9% to Z, and Z is mostly blue.</p>
+  <figure class="fig">
+    <div class="controls" id="stripctl"></div>
+    <canvas id="strip"></canvas>
+    <div class="reads" id="stripreads"></div>
+    <figcaption>Light of <code>[1, 1, 1]</code> after a number of bounces off pure white. At 0 bounces you see the light itself, which
+      looks pinkish: the code uses its numbers as XYZ, where equal amounts are not white. The first bounce happens to cancel that,
+      and after it the blue shift takes over. Darker paint shifts at the same rate, but the late bounces are dimmer, so it shows less.</figcaption>
+    <details><summary>All values</summary><div class="scroll"><table id="striptable"></table></div></details>
+  </figure>
+
+  <h2>Why this happens</h2>
+  <h3>1. Adding works in any linear space</h3>
+  <p>XYZ and linear RGB are two coordinate systems for the same colours, connected by a 3×3 matrix <em>M</em>. A matrix respects
+    sums: <em>M</em>(a + b) = <em>M</em>a + <em>M</em>b. So adding samples or averaging pixels gives the same picture in both.</p>
+  <h3>2. Multiplying per channel does not</h3>
+  <p>Reflection multiplies each channel of the light by the same channel of the surface. That is a different kind of operation, and
+    in general <em>M</em>(a · b) ≠ <em>M</em>a · <em>M</em>b. Each XYZ channel is a mix of red, green and blue. When you multiply two mixes,
+    you also get cross terms, such as the red part of one times the green part of the other. Physically, red light should never
+    interact with a green reflectance.</p>
+  <h3>3. Where the code does it</h3>
+  <p>Paint colours are converted when the scene loads (<code>src/scene.rs:252</code>):</p>
+<pre><code>m.diffuse.map(|diffuse| {
+    <mark>srgb_to_xyz</mark>(Vector3::new(
+        diffuse[0] as f64,
+        diffuse[1] as f64,
+        diffuse[2] as f64,
+    ))
+})</code></pre>
+  <p>Then each bounce multiplies them into the path (<code>src/tracer.rs</code>, in <code>trace</code>):</p>
+<pre><code>contribution = <mark>contribution.component_mul</mark>(
+    &amp;((bsdf_sample.f
+        * bsdf_sample
+            .wi
+            .dot(&amp;surface_interaction.shading_normal)
+            .abs())
+        / bsdf_sample.pdf),
+);</code></pre>
+  <p>Light intensities, <code>Ks</code> and <code>Tf</code> are not converted at all, so an RGB-looking value from a file is
+    treated as if it were XYZ. That is a second, separate mismatch.</p>
+  <h3>4. What correct looks like</h3>
+  <p>RGB is itself an approximation: real light is a full spectrum, and the exact answer multiplies per wavelength. But RGB channels
+    roughly match three separate bands of the spectrum, so multiplying them behaves sensibly. PBRT's <code>RGBSpectrum</code> does all
+    light transport in linear RGB. XYZ is only used as an in-between step for conversion.</p>
+  <p class="where">PBRT 5.2 (spectrum representation), 5.3 (<code>RGBSpectrum</code>) and 7.9 (film and output).</p>
+
+  <h2>How to investigate</h2>
+  <p>Choose one space for all light transport and look at where conversion is really needed. sRGB gamma and the RGB-to-XYZ matrix are
+    separate steps, and <code>srgb_to_xyz</code> does both. Also check whether Blender's <code>Kd</code> values are gamma encoded or
+    already linear.</p>
+  <details><summary>Which operations in the renderer only add colours, and which multiply them?</summary>
+    <p>Adding: collecting light along a path, averaging samples in a pixel, merging buckets. Multiplying: BSDF values with incoming
+      light, and the path's <code>contribution</code>. Only the multiplying ones are affected by the choice of space.</p></details>
+  <details><summary>Why does a grey room with a <code>[1, 1, 1]</code> light look fine after one bounce?</summary>
+    <p>One bounce off white turns XYZ <code>(1, 1, 1)</code> into <code>(0.950, 1.000, 1.089)</code>, which is exactly white. The pinkish
+      light and one step of blue shift cancel. The error only shows in the light itself and from the second bounce on, which makes
+      it easy to miss in a simple test scene.</p></details>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(6);
+const { V, f, $ } = kit;
+/* same constants as src/film.rs */
+const toRGB = ([x, y, z]) => [3.240479 * x - 1.537150 * y - 0.498535 * z, -0.969256 * x + 1.875991 * y + 0.041556 * z, 0.055648 * x - 0.204043 * y + 1.057311 * z];
+const toXYZ = ([r, g, b]) => [0.412453 * r + 0.357580 * g + 0.180423 * b, 0.212671 * r + 0.715160 * g + 0.072169 * b, 0.019334 * r + 0.119193 * g + 0.950227 * b];
+const lin = c => c.map(kit.toLinear);
+const triple = (c, d = 2) => c.map(v => f(Math.abs(v) < 0.5 * 10 ** -d ? 0 : v, d).replace('-', '−')).join('  ');
+
+/* ---------- Cornell-like box ---------- */
+const N = 180, DEPTH = 8, SPP = 90;
+const KD = { white: [0.8, 0.8, 0.8], red: [0.800111, 0.049322, 0.035561], green: [0.027083, 0.800243, 0.022229], blue: [0.0218, 0.017783, 0.800236] };
+const WALLS = { rg: ['red', 'green'], rb: ['red', 'blue'], ww: ['white', 'white'] };
+const SPH = [[-0.42, -0.62, -0.35, 0.38], [0.45, -0.7, 0.25, 0.3]];
+const LY = 0.99, tanF = Math.tan(19 * Math.PI / 180);
+let walls = 'ww', depth = 7, paint = 0.98;
+let hx, hy, hz, nx, ny, nz, mat; // last hit; mat 0 white 1 left 2 right 3 light
+function hit(ox, oy, oz, dx, dy, dz) {
+  let t = 1e9; mat = -1;
+  const pl = (tt, X, Y, Z, m) => { if (tt > 1e-4 && tt < t) { const a = ox + dx * tt, b = oy + dy * tt, c = oz + dz * tt; if (Math.abs(a) < 1.0001 && Math.abs(b) < 1.0001 && c > -1.0001 && c < 1.0001) { t = tt; nx = X; ny = Y; nz = Z; mat = m; } } };
+  if (dx < 0) pl((-1 - ox) / dx, 1, 0, 0, 1); else if (dx > 0) pl((1 - ox) / dx, -1, 0, 0, 2);
+  if (dy < 0) pl((-1 - oy) / dy, 0, 1, 0, 0); else if (dy > 0) pl((1 - oy) / dy, 0, -1, 0, 0);
+  if (dz < 0) pl((-1 - oz) / dz, 0, 0, 1, 0);
+  if (dy > 0) { const tt = (LY - oy) / dy; if (tt > 1e-4 && tt < t && Math.abs(ox + dx * tt) < 0.5 && Math.abs(oz + dz * tt) < 0.5) { t = tt; mat = 3; } }
+  for (const s of SPH) {
+    const px = ox - s[0], py = oy - s[1], pz = oz - s[2], b = px * dx + py * dy + pz * dz, q = b * b - (px * px + py * py + pz * pz - s[3] * s[3]);
+    if (q > 0) { const tt = -b - Math.sqrt(q); if (tt > 1e-4 && tt < t) { t = tt; nx = (px + dx * tt) / s[3]; ny = (py + dy * tt) / s[3]; nz = (pz + dz * tt) / s[3]; mat = 0; } }
+  }
+  if (mat < 0) return false; hx = ox + dx * t; hy = oy + dy * t; hz = oz + dz * t; return true;
+}
+function occluded(ox, oy, oz, dx, dy, dz, max) { // only the spheres can block the light in a convex box
+  for (const s of SPH) { const px = ox - s[0], py = oy - s[1], pz = oz - s[2], b = px * dx + py * dy + pz * dz, q = b * b - (px * px + py * py + pz * pz - s[3] * s[3]);
+    if (q > 0) { const tt = -b - Math.sqrt(q); if (tt > 1e-4 && tt < max) return true; } }
+  return false;
+}
+/* acc: per pixel, per path length, XYZ-multiplied [0..2] and RGB-multiplied [3..5] radiance */
+const acc = new Float64Array(N * N * (DEPTH + 1) * 6), cnt = new Uint16Array(N * N);
+let albX, albC, rnd, run = 0;
+function sample(px, py) {
+  const base = (py * N + px) * (DEPTH + 1) * 6; cnt[py * N + px]++;
+  let ox = 0, oy = 0, oz = 4, dx = (2 * (px + rnd()) / N - 1) * tanF, dy = (1 - 2 * (py + rnd()) / N) * tanF, dz = -1, l = Math.hypot(dx, dy, dz); dx /= l; dy /= l; dz /= l;
+  let a = 1, b = 1, c = 1, r = 1, g = 1, u = 1; const LE = 4.8;
+  for (let k = 1; k <= DEPTH; k++) {
+    if (!hit(ox, oy, oz, dx, dy, dz)) return;
+    if (mat === 3) { if (k === 1) for (let i = 0; i < 6; i++) acc[base + i] += LE; return; } // slot 0: light seen directly
+    const A = albX[mat], C = albC[mat]; a *= A[0]; b *= A[1]; c *= A[2]; r *= C[0]; g *= C[1]; u *= C[2];
+    const x = hx + nx * 1e-4, y = hy + ny * 1e-4, z = hz + nz * 1e-4, X = nx, Y = ny, Z = nz;
+    let lx = rnd() - 0.5 - x, ly = LY - y, lz = rnd() - 0.5 - z; const d = Math.hypot(lx, ly, lz); lx /= d; ly /= d; lz /= d;
+    const cs = lx * X + ly * Y + lz * Z;
+    if (cs > 0 && ly > 0 && !occluded(x, y, z, lx, ly, lz, d)) {
+      const e = LE * cs * ly / (d * d * Math.PI), o = base + k * 6;
+      acc[o] += e * a; acc[o + 1] += e * b; acc[o + 2] += e * c; acc[o + 3] += e * r; acc[o + 4] += e * g; acc[o + 5] += e * u;
+    }
+    let sx, sy, sz, m; do { sx = 2 * rnd() - 1; sy = 2 * rnd() - 1; sz = 2 * rnd() - 1; m = sx * sx + sy * sy + sz * sz; } while (m > 1 || m < 1e-6);
+    m = Math.sqrt(m); dx = X + sx / m; dy = Y + sy / m; dz = Z + sz / m; l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l; ox = x; oy = y; oz = z;
+  }
+}
+const cvs = ['#boxgot', '#boxwant'].map(s => { const c = $(s); c.width = c.height = N; c.style.aspectRatio = '1'; c.style.borderRadius = '6px'; const x = c.getContext('2d'); return { x, img: x.createImageData(N, N) }; });
+function pixel(p, which) { // sum path lengths up to the chosen depth
+  const s = [0, 0, 0], n = cnt[p] || 1, b = p * (DEPTH + 1) * 6 + which * 3;
+  for (let k = 0; k <= depth; k++) for (let i = 0; i < 3; i++) s[i] += acc[b + k * 6 + i];
+  const v = [s[0] / n, s[1] / n, s[2] / n]; return which ? v : toRGB(v);
+}
+function show() {
+  cvs.forEach((c, w) => {
+    const avg = [0, 0, 0]; let n = 0;
+    for (let p = 0; p < N * N; p++) {
+      const v = pixel(p, w); for (let i = 0; i < 3; i++) c.img.data[4 * p + i] = 255 * kit.toSRGB(v[i]) + 0.5; c.img.data[4 * p + 3] = 255;
+      const x = p % N, y = p / N | 0; if (x > N * .42 && x < N * .58 && y > N * .34 && y < N * .5) { for (let i = 0; i < 3; i++) avg[i] += v[i]; n++; }
+    }
+    c.x.putImageData(c.img, 0, 0); (w ? rWant : rGot)(triple(avg.map(v => v / n)));
+  });
+}
+function start() {
+  const id = ++run, W = WALLS[walls]; rnd = kit.rng(6); acc.fill(0); cnt.fill(0);
+  KD.white = [paint, paint, paint]; albC = [KD.white, KD[W[0]], KD[W[1]]].map(lin); albX = albC.map(toXYZ);
+  let i = 0; const step = () => {
+    if (id !== run) return; const t0 = performance.now();
+    while (i < SPP * N * N && performance.now() - t0 < 13) for (let e = Math.min(i + N, SPP * N * N); i < e; i++) sample(i % N, (i / N | 0) % N);
+    show(); if (i < SPP * N * N) requestAnimationFrame(step);
+  }; step();
+}
+kit.choice('#boxctl', { label: 'Walls', options: [['ww', 'All white'], ['rg', 'Red and green'], ['rb', 'Red and blue']], value: walls, on: v => { walls = v; start(); } });
+kit.slider('#boxctl', { label: 'Bounces', min: 1, max: DEPTH, step: 1, value: depth, on: v => { depth = v; show(); } });
+kit.slider('#boxctl', { label: 'White paint (Kd)', min: 0.5, max: 1, step: 0.01, value: paint, fmt: v => f(v, 2), on: v => { paint = v; start(); } });
+const rGot = kit.readout('#boxreads', 'Back wall now (R G B)', 'got'), rWant = kit.readout('#boxreads', 'Back wall correct (R G B)', 'want');
+start();
+
+/* ---------- two surfaces ---------- */
+const hex = h => lin([1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255));
+function lab() {
+  const A = hex($('#ca').value), B = hex($('#cb').value), want = V.had(A, B), got = toRGB(V.had(toXYZ(A), toXYZ(B)));
+  $('#sgot').style.background = kit.css(got); $('#swant').style.background = kit.css(want);
+  for (const [id, c] of [['#ngot', got], ['#nwant', want]]) $(id).replaceChildren(...triple(c).split('  ').map(s => kit.el('td', {}, s)));
+  const names = ['red', 'green', 'blue'], neg = names.filter((_, i) => got[i] < -0.005), big = names.filter((_, i) => got[i] > 1.005), say = [];
+  if (neg.length) say.push(`Now has negative ${neg.join(' and ')}, a colour no screen can show. The film code sets it to 0 for display, so the swatch hides part of the error.`);
+  if (big.length) say.push(`Now has more than 1 ${big.join(' and ')}: more light than arrived. Display cuts it off at 1.`);
+  $('#clip').textContent = say.join(' ') || 'Both results fit on screen, so nothing is clipped here.';
+}
+for (const [t, a, b] of [['Red × red', '#ff0000', '#ff0000'], ['Red × green', '#ff0000', '#00ff00'], ['Blue × blue', '#0000ff', '#0000ff'], ['Yellow × cyan', '#ffff00', '#00ffff'], ['White × white', '#ffffff', '#ffffff']])
+  kit.button('#presets', t, () => { $('#ca').value = a; $('#cb').value = b; lab(); });
+$('#ca').oninput = $('#cb').oninput = lab; lab();
+
+/* ---------- white strip ---------- */
+const white = toXYZ([1, 1, 1]), after = n => toRGB(white.map(v => v ** n));
+let sel = 5;
+const strip = kit.canvas('#strip', 178, (ctx, w, h, c) => {
+  const n = 11, gap = 2, cw = (w - gap * (n - 1)) / n;
+  kit.dot(ctx, 6, 10, 5, c.got); kit.text(ctx, 'Now', 17, 10, c.ink2); kit.dot(ctx, 6, 92, 5, c.want); kit.text(ctx, 'Correct', 17, 92, c.ink2);
+  for (let i = 0; i < n; i++) {
+    const x = i * (cw + gap);
+    ctx.fillStyle = kit.css(after(i)); ctx.fillRect(x, 22, cw, 50); ctx.fillStyle = kit.css([1, 1, 1]); ctx.fillRect(x, 104, cw, 50);
+    for (const y of [22, 104]) { ctx.strokeStyle = i === sel ? c.ink : c.rule; ctx.lineWidth = i === sel ? 3 : 1; const k = ctx.lineWidth / 2; ctx.strokeRect(x + k, y + k, cw - 2 * k, 50 - 2 * k); }
+    kit.text(ctx, String(i), x + cw / 2, 168, i === sel ? c.ink : c.ink2, { align: 'center', weight: i === sel ? 600 : 400 });
+  }
+});
+kit.slider('#stripctl', { label: 'Bounces off white', min: 0, max: 10, step: 1, value: sel, on: v => { sel = v; reads(); strip(); } });
+const sGot = kit.readout('#stripreads', 'Now (R G B)', 'got'), sWant = kit.readout('#stripreads', 'Correct (R G B)', 'want');
+function reads() { sGot(triple(after(sel))); sWant('1.00  1.00  1.00'); } reads();
+$('#striptable').innerHTML = '<tr><th>Bounces<th>Now: R<th>G<th>B<th>Correct: R, G, B' + Array.from({ length: 11 }, (_, i) => `<tr><td>${i}${triple(after(i)).split('  ').map(s => '<td>' + s).join('')}<td>1.00`).join('');
+</script>
+</html>

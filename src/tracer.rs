@@ -3,18 +3,18 @@ use num_traits::identities::Zero;
 use std::borrow::BorrowMut;
 use std::sync::Arc;
 
-use crate::bsdf::{BsdfSampleResult, BXDFTYPES};
+use crate::SobolSampler;
+use crate::bsdf::{BXDFTYPES, BsdfSampleResult};
 use crate::helpers::{offset_ray_origin, power_heuristic};
 use crate::lights::{Light, LightTrait};
 use crate::materials::MaterialTrait;
 use crate::objects::ObjectTrait;
 use crate::renderer::{
-    check_intersect_scene, check_light_visible, debug_write_pixel_f64_on_bounce,
-    debug_write_pixel_on_bounce, Ray, SampleResult, Settings, CURRENT_BOUNCE,
+    CURRENT_BOUNCE, Ray, SampleResult, Settings, check_intersect_scene, check_light_visible,
+    debug_write_pixel_f64_on_bounce, debug_write_pixel_on_bounce,
 };
 use crate::scene::Scene;
 use crate::surface_interaction::{Interaction, SurfaceInteraction};
-use crate::SobolSampler;
 
 pub fn trace(
     starting_ray: Ray,
@@ -79,7 +79,7 @@ pub fn trace(
             break;
         }
 
-        let contribution_before = contribution.clone();
+        let contribution_before = contribution;
         contribution = contribution.component_mul(
             &((bsdf_sample.f
                 * bsdf_sample
@@ -271,13 +271,12 @@ fn estimate_direct(
             let mut light_irradiance = Vector3::zeros();
 
             if let Some((object_interaction, object)) = check_intersect_scene(ray, scene) {
-                if let Some(found_light_arc) = object.get_light() {
-                    if std::ptr::eq(light.as_ref(), found_light_arc.as_ref()) {
-                        if let Light::Area(light) = light.as_ref() {
-                            light_irradiance = light
-                                .irradiance_at_point(&object_interaction.into(), -bsdf_sample.wi);
-                        }
-                    }
+                if let Some(found_light_arc) = object.get_light()
+                    && std::ptr::eq(light.as_ref(), found_light_arc.as_ref())
+                    && let Light::Area(light) = light.as_ref()
+                {
+                    light_irradiance =
+                        light.irradiance_at_point(&object_interaction.into(), -bsdf_sample.wi);
                 }
             } else {
                 light_irradiance = light.environment_emitting(ray);

@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use nalgebra::Vector3;
 
+use crate::Object;
 use crate::lights::{LightEmittingPdf, LightEmittingSample, LightIrradianceSample, LightTrait};
 use crate::objects::{ArcObject, ObjectTrait};
-use crate::renderer::{debug_write_pixel_f64, debug_write_pixel_on_bounce, Ray};
+use crate::renderer::{Ray, debug_write_pixel_f64, debug_write_pixel_on_bounce};
 use crate::surface_interaction::{Interaction, SurfaceInteraction};
-use crate::Object;
 
 #[derive(Debug)]
 pub struct AreaLight {

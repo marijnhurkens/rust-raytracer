@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bug 9: shadow terminator fix is inverted for OBJ meshes</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<h1>The shadow terminator fix pushes hit points the wrong way on OBJ meshes</h1>
+<p class="lede">Smooth-shaded hollows, such as the inside of a bowl or the folds of a statue, turn dark even though the light can see them. Every hit there is moved <em>under</em> the surface, so its shadow ray runs into the triangle it started on.</p>
+<p class="where"><code>src/objects/triangle.rs:280</code>, <code>:304</code> and <code>:403</code>, caused by <code>src/scene.rs:229</code>. Confidence: measured.</p>
+
+<figure class="fig">
+  <div class="controls" id="c1"></div>
+  <div class="cols">
+    <div><p class="pane-title"><i class="key got"></i>Now</p><canvas id="now"></canvas><div class="reads" id="r-now"></div></div>
+    <div><p class="pane-title"><i class="key want"></i>Correct</p><canvas id="want"></canvas><div class="reads" id="r-want"></div></div>
+  </div>
+  <figcaption>Drag along the surface to move the hit point. This is a slice through a coarse mesh, so one triangle shows as one straight facet. The thin arrows are the vertex normals, the thick arrow is the normal the code gets from vertex order. The hollow dot is the real hit point, the filled dot is where the code moves it. The formulas are the ones in <code>compute_shading_position</code>. Real meshes have smaller facets, so the shift is smaller, but the shadow ray starts only 0.000000001 along its direction, so a tiny shift is enough.</figcaption>
+</figure>
+
+<h2>What the fix is meant to do</h2>
+<p>A mesh is flat facets pretending to be a curve. The <strong>shading normal</strong> is blended from the three vertex normals and follows the curve. The <strong>geometry normal</strong> is the true direction of the flat facet.</p>
+<p>On a bulging (convex) surface the facet lies below the curve it stands for. Close to the edge between light and shadow, the <strong>shadow terminator</strong>, the shading normal can still face the light while the facet blocks it. The fix lifts the hit point to roughly where the curve would be. On a hollow (concave) surface the curve lies below the facet, so the point has to stay where it is.</p>
+<p>The code computes the moved point first, then decides whether to use it:</p>
+<pre><code>let shading_pos: Point3&lt;f64&gt; = (b0 * p0.coords + b1 * p1.coords + b2 * p2.coords).into();
+
+let convex = <mark>(shading_pos - p_hit).dot(&amp;shading_normal) &gt; 0.0</mark>;
+
+if convex { shading_pos } else { p_hit }</code></pre>
+<p>The question it asks is "did the point move outwards?". The parameter is called <code>shading_normal</code>, but the caller passes <code>geometry_normal</code> for it, and that one comes from the order of the vertices:</p>
+<pre><code>let geometry_normal = <mark>dp02.cross(&amp;dp12)</mark>.normalize();</code></pre>
+<p>If that normal points inwards, the answer is reversed for every hit.</p>
+
+<h2>Why the normal points inwards</h2>
+<p><code>load_model</code> negates X on every position and every vertex normal, which mirrors the mesh:</p>
+<pre><code>for i in 0..model.mesh.positions.len() / 3 {
+    <mark>model.mesh.positions[3 * i] *= -1.0;</mark>
+}</code></pre>
+<p>The corners keep their numbers, but going 0 → 1 → 2 now runs the other way round. A cross product depends on that direction. Drag the slider to mirror the triangle yourself.</p>
+<figure class="fig">
+  <div class="controls" id="c2"></div>
+  <canvas id="wind"></canvas>
+  <div class="reads" id="r2"></div>
+  <figcaption>One triangle seen from outside the mesh. The vertex normals keep pointing at you, because only their X is negated. The cross product turns away as soon as X changes sign.</figcaption>
+</figure>
+<p><code>SurfaceInteraction::new</code> repairs the direction with <code>face_forward</code>, so shading looks fine everywhere else. But <code>compute_shading_position</code> has already run by then, with the unrepaired normal.</p>
+<p>PBRT 3.1 describes the same trap: a shape stores <code>transformSwapsHandedness</code>, which says whether its transformation mirrors it, and flips the normal when needed.</p>
+
+<h2>What it does to a surface</h2>
+<figure class="fig">
+  <div class="controls" id="c3"></div>
+  <div class="cols">
+    <div><p class="pane-title"><i class="key got"></i>Now</p><canvas id="im-now"></canvas></div>
+    <div><p class="pane-title"><i class="key want"></i>Correct normal in the convex test</p><canvas id="im-want"></canvas></div>
+  </div>
+  <p class="cap" id="note3"></p>
+  <figcaption>Ray traced in this page from a mirrored mesh, with the intersection and shift logic of <code>triangle.rs</code>. It is simplified to one distant light and light sampling only, plus a little constant light so the shape stays visible. A full render also adds bounced light.</figcaption>
+</figure>
+<p>A finer mesh does not make the bowl brighter. The shift gets smaller, but the point is still under the facet.</p>
+
+<h3>A second effect on convex surfaces</h3>
+<p>Switch the figure to the sphere. The two pictures are the same, with a jagged shadow edge in both. The corrected point can now see the light, but <code>Bsdf::f</code> has already returned zero:</p>
+<pre><code>let reflect =
+    <mark>wi_world.dot(&amp;self.geometry_normal)</mark> * wo_world.dot(&amp;self.geometry_normal) &gt; 0.0;</code></pre>
+<p>If the light is behind the flat facet, this calls it transmission, and a diffuse material has none. Those are exactly the hits the shift was meant to rescue. So repairing the normal removes the dark hollows, but by itself it will not smooth the terminator. This part is from reading the code and from the port in this page, not from a run of the renderer.</p>
+
+<h2>The measurement</h2>
+<p>One small triangle on a sphere of radius 1, hit in its centre, computed live here. <code>bugs.md</code> measured 0.0144 with the Rust code. The triangle here has its corners 0.12 from the centre line.</p>
+<div class="scroll"><table id="tab"><thead><tr><th>Mesh</th><th>Surface</th><th>Now</th><th>Correct</th></tr></thead><tbody></tbody></table></div>
+
+<h2>How to investigate</h2>
+<p><strong>Hint:</strong> which normal is reliable at that point in the function?</p>
+<p>To see it in the renderer, write the distance between the hit point before and after <code>compute_shading_position</code> to the debug buffer, with a sign that says inwards or outwards.</p>
+<details><summary>Two normals exist when the convex test runs. Which one survives mirroring, and why?</summary>
+<p>The one blended from the vertex normals. It is stored data that is mirrored together with the positions, so it still points out of the surface. The other is worked out from vertex order, and mirroring reverses that order. The name of the function's last parameter is a clue too.</p></details>
+<details><summary>Why don't flat surfaces, such as the Cornell box walls, show this bug?</summary>
+<p>All three vertex normals are equal to the facet's own direction there. The hit point already lies in all three planes it is projected onto, so it doesn't move, whatever the test decides.</p></details>
+<details><summary>What could go wrong with glass once the test works?</summary>
+<p>A refracted ray has to continue <em>below</em> the surface. If its start point was lifted above the facet, it may hit the same triangle again on its way in. This is expected from the code, not tested.</p></details>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(9);
+const { V, f } = kit;
+
+/* ---- port of project_on_plane and compute_shading_position (any number of vertices) ---- */
+const project = (p, o, n) => V.sub(p, V.mul(n, V.dot(V.sub(p, o), n)));
+const shiftedPos = (p, vs, ns, bs) => vs.reduce((s, v, i) => V.add(s, V.mul(project(p, v, ns[i]), bs[i])), [0, 0, 0]);
+const shadingPosition = (p, vs, ns, bs, normal) => {
+  const s = shiftedPos(p, vs, ns, bs);
+  return V.dot(V.sub(s, p), normal) > 0 ? s : p;
+};
+const blend = (vs, bs) => vs.reduce((s, v, i) => V.add(s, V.mul(v, bs[i])), [0, 0, 0]);
+const flipX = a => [-a[0], a[1], a[2]];
+
+/* ---------------- figure 1: cross-section ---------------- */
+let hitU = 0.7;                       // 0..1 along the visible arc, left to right
+const surf = kit.choice('#c1', { label: 'Surface', options: [['concave', 'Concave (bowl)'], ['convex', 'Convex (dome)']], value: 'concave', on: draw1 });
+const mirr = kit.choice('#c1', { label: 'Mesh', options: [[true, 'X negated, as loaded'], [false, 'Not mirrored']], value: true, on: draw1 });
+const facets = kit.slider('#c1', { label: 'Facets', min: 3, max: 12, step: 1, value: 5, on: draw1 });
+const light = kit.slider('#c1', { label: 'Light direction', min: -75, max: 75, step: 1, value: 25, fmt: v => (v > 0 ? '+' : '') + v + '° from vertical', on: draw1 });
+
+function section() {
+  const n = facets.value, convex = surf.value === 'convex', m = mirr.value;
+  // file-space vertices in the exporter's order: perp(b - a) points out of the surface
+  let vs = [], ns = [];
+  for (let i = 0; i <= n; i++) {
+    const a = convex ? Math.PI * i / n : -Math.PI * i / n, p = [Math.cos(a), Math.sin(a), 0];
+    vs.push(p); ns.push(convex ? p : V.mul(p, -1));
+  }
+  if (m) { vs = vs.map(flipX); ns = ns.map(flipX); }    // load_model
+  // facet under the hit point, by horizontal order on screen
+  const leftFirst = vs[0][0] < vs[n][0], u = kit.clamp(hitU, 0, 0.99999) * n, k = Math.floor(u), t = kit.clamp(u - k, 0.001, 0.999);
+  const seg = leftFirst ? k : n - 1 - k, b1 = leftFirst ? t : 1 - t, a = vs[seg], b = vs[seg + 1];
+  const wn = V.norm([b[1] - a[1], -(b[0] - a[0]), 0]);   // 2D stand-in for the cross product: depends on order
+  const bs = [1 - b1, b1], pair = [a, b], np = [ns[seg], ns[seg + 1]], hit = blend(pair, bs), sn = V.norm(blend(np, bs));
+  const L = [Math.sin(light.value * Math.PI / 180), Math.cos(light.value * Math.PI / 180), 0];
+  const good = V.dot(wn, sn) < 0 ? V.mul(wn, -1) : wn;
+  const run = normal => {
+    const p = shadingPosition(hit, pair, np, bs, normal), o = V.add(p, V.mul(L, 1e-9));
+    let best = null;
+    for (let i = 0; i < n; i++) {
+      const c = vs[i], e = V.sub(vs[i + 1], c), w = V.sub(c, o), d = L[0] * e[1] - L[1] * e[0]; if (Math.abs(d) < 1e-12) continue;
+      const tt = (w[0] * e[1] - w[1] * e[0]) / d, s = (w[0] * L[1] - w[1] * L[0]) / d;
+      if (tt > 2.3e-16 && s >= 0 && s <= 1 && (!best || tt < best.t)) best = { t: tt, own: i === seg };
+    }
+    return { p, normal, block: best, moved: V.dot(V.sub(p, hit), good) };
+  };
+  return { vs, ns, hit, L, convex, good, seg, now: run(wn), want: run(good) };
+}
+const H = w => Math.min(360, Math.max(270, w * 0.8));
+const geo = (w, h, convex) => { const R = Math.min(w * 0.40, h * (convex ? 0.62 : 0.58)); return { R, cx: w / 2, cy: convex ? h - 34 : h * 0.34 }; };
+const pane = which => (ctx, w, h, c) => {
+  const s = section(), r = s[which], col = c[which === 'now' ? 'got' : 'want'], g = geo(w, h, s.convex);
+  const P = p => [g.cx + p[0] * g.R, g.cy - p[1] * g.R];
+  // solid
+  ctx.fillStyle = c.sunken; ctx.beginPath();
+  s.vs.forEach((v, i) => { const q = P(v); i ? ctx.lineTo(...q) : ctx.moveTo(...q); });
+  if (!s.convex) { const e = P(s.vs[s.vs.length - 1])[0], x0 = P(s.vs[0])[0], y = h - 12, d = Math.sign(e - x0) * 16; ctx.lineTo(e + d, g.cy); ctx.lineTo(e + d, y); ctx.lineTo(x0 - d, y); ctx.lineTo(x0 - d, g.cy); }
+  ctx.closePath(); ctx.fill();
+  // the curve the mesh stands for
+  ctx.strokeStyle = c.rule; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(g.cx, g.cy, g.R, s.convex ? Math.PI : 0, s.convex ? 0 : Math.PI); ctx.stroke();
+  s.vs.forEach((v, i) => { if (i) { const a = P(s.vs[i - 1]), b = P(v); kit.line(ctx, ...a, ...b, i - 1 === s.seg ? c.ink : c.ink2, i - 1 === s.seg ? 3 : 1.5); } });
+  s.vs.forEach((v, i) => { const a = P(v), b = P(V.add(v, V.mul(s.ns[i], 0.17))); kit.arrow(ctx, ...a, ...b, c.ink2, 1); });
+  // light
+  const toSun = (() => { let t = 3; const o = r.p; const lim = (p, d, lo, hi) => d > 0 ? (hi - p) / d : d < 0 ? (lo - p) / d : 9; const q = P(o); t = Math.min(lim(q[0], s.L[0], 18, w - 18), lim(q[1], -s.L[1], 18, h - 18)) / g.R; return Math.max(0.05, t); })();
+  const sun = P(V.add(r.p, V.mul(s.L, toSun))), o = P(r.p);
+  kit.line(ctx, ...o, ...sun, c.light, 2, r.block ? [2, 6] : []);
+  kit.dot(ctx, ...sun, 8, c.light); kit.text(ctx, 'light', sun[0], sun[1] < 40 ? sun[1] + 20 : sun[1] - 19, c.ink2, { align: 'center', halo: c.surface });
+  // normal from vertex order
+  const hp = P(s.hit), ne = P(V.add(s.hit, V.mul(r.normal, 0.34)));
+  kit.arrow(ctx, ...hp, ...ne, col, 3);
+  // points
+  kit.dot(ctx, ...hp, 5, c.surface, c.ink); 
+  if (Math.abs(r.moved) > 1e-9) kit.line(ctx, ...hp, ...o, c.ink, 1.5);
+  kit.dot(ctx, ...o, 6, col, c.surface);
+  if (r.block) { const q = P(V.add(r.p, V.mul(s.L, r.block.t))); for (const d of [-1, 1]) kit.line(ctx, q[0] - 6, q[1] - 6 * d, q[0] + 6, q[1] + 6 * d, c.ink, 2.5); }
+};
+const d1 = kit.canvas('#now', H, pane('now')), d2 = kit.canvas('#want', H, pane('want'));
+const rd = {}; for (const [k, key] of [['now', 'got'], ['want', 'want']]) rd[k] = [kit.readout('#r-' + k, 'Hit point moves', key), kit.readout('#r-' + k, 'Shadow ray')];
+const moveText = m => Math.abs(m) < 1e-9 ? 'Not at all' : `${f(Math.abs(m))} ${m > 0 ? 'outwards' : 'inwards'}`;
+function draw1() {
+  d1?.(); d2?.(); const s = section();
+  for (const k of ['now', 'want']) { rd[k][0](moveText(s[k].moved)); rd[k][1](!s.convex && V.dot(s.good, s.L) <= 0 ? 'Light is behind the facet' : !s[k].block ? 'Clear' : s[k].block.own ? 'Hits its own facet' : 'Hits another facet'); }
+}
+for (const id of ['#now', '#want']) kit.drag(id, (x, y) => {
+  const cv = kit.$(id), s = section(), g = geo(cv.clientWidth, cv.clientHeight, s.convex);
+  const a = Math.atan2(s.convex ? Math.max(0, g.cy - y) : Math.max(0, y - g.cy), x - g.cx); hitU = kit.clamp(1 - a / Math.PI, 0.002, 0.998); draw1();
+});
+draw1();
+
+/* ---------------- figure 2: mirroring reverses the order ---------------- */
+const sx = kit.slider('#c2', { label: 'X is multiplied by', min: -1, max: 1, step: 0.05, value: -1, fmt: v => f(v, 2), on: draw2 });
+kit.button('#c2', 'Original', () => sx.set(1)); kit.button('#c2', 'As loaded', () => sx.set(-1));
+const T = [[-0.9, -0.6, 0], [1.1, -0.35, 0], [0.35, 0.85, 0]];
+const tri2 = () => T.map(p => [p[0] * sx.value, p[1], 0]);
+const crossZ = t => V.cross(V.sub(t[0], t[2]), V.sub(t[1], t[2]))[2];
+const d3 = kit.canvas('#wind', 250, (ctx, w, h, c) => {
+  const t = tri2(), S = 105, P = p => [w / 2 + p[0] * S, h / 2 + 14 - p[1] * S], q = t.map(P), z = crossZ(t);
+  ctx.fillStyle = c.sunken; ctx.beginPath(); q.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.fill();
+  const m = [(q[0][0] + q[1][0] + q[2][0]) / 3, (q[0][1] + q[1][1] + q[2][1]) / 3], col = z > 0 ? c.want : c.got;
+  for (let i = 0; i < 3; i++) { const a = q[i], b = q[(i + 1) % 3]; kit.arrow(ctx, a[0], a[1], kit.lerp(a[0], b[0], 0.93), kit.lerp(a[1], b[1], 0.93), c.ink, 2); }
+  q.forEach((p, i) => { kit.dot(ctx, ...p, 12, c.ink, c.surface); kit.text(ctx, String(i), p[0], p[1] + 0.5, c.surface, { align: 'center', weight: 600 }); });
+  if (Math.abs(z) > 0.15) { // normal seen end-on: dot = towards you, cross = away
+    ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(...m, 14, 0, 7); ctx.stroke();
+    if (z > 0) kit.dot(ctx, ...m, 4.5, col); else for (const d of [-1, 1]) kit.line(ctx, m[0] - 8, m[1] - 8 * d, m[0] + 8, m[1] + 8 * d, col, 3);
+  }
+});
+const r2a = kit.readout('#r2', 'Order 0 → 1 → 2 runs'), r2b = kit.readout('#r2', 'Normal from vertex order'), r2c = kit.readout('#r2', 'Vertex normals');
+function draw2() {
+  d3?.(); const z = crossZ(tri2()), flat = Math.abs(z) < 1e-9;
+  r2a(flat ? 'Flat' : z > 0 ? 'Anticlockwise' : 'Clockwise'); r2b(flat ? 'None' : z > 0 ? 'Towards you (out)' : 'Away from you (in)'); r2c('Towards you (out)');
+}
+draw2();
+
+/* ---------------- figure 3: small ray tracer ---------------- */
+const shape = kit.choice('#c3', { label: 'Shape', options: [['bowl', 'Bowl'], ['sphere', 'Sphere']], value: 'bowl', on: draw3 });
+const side = kit.choice('#c3', { label: 'Side test in Bsdf::f', options: [[true, 'Side test in Bsdf::f on'], [false, 'Off (experiment)']], value: true, on: draw3 });
+const rings = kit.slider('#c3', { label: 'Mesh detail', min: 3, max: 10, step: 1, value: 6, fmt: () => '', on: draw3 });
+const tilt = kit.slider('#c3', { label: 'Light direction', min: -60, max: 60, step: 1, value: 20, fmt: v => (v > 0 ? '+' : '') + v + '°', on: draw3 });
+let mesh, Ld, cam;
+function build() {
+  const bowl = shape.value === 'bowl', n = rings.value, m = 2 * n + 2, tris = [];
+  const at = (i, j) => { const th = bowl ? Math.PI - Math.PI / 2 * i / n : Math.PI * i / n, ph = 2 * Math.PI * j / m; return [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)]; };
+  const push = (...p) => {
+    const nf = v => bowl ? V.mul(v, -1) : v; // the smooth surface: normals into the bowl, or out of the sphere
+    let c = V.cross(V.sub(p[0], p[2]), V.sub(p[1], p[2])); if (V.len(c) < 1e-9) return;
+    if (V.dot(c, nf(blend(p, [1, 1, 1]))) < 0) p = [p[1], p[0], p[2]];           // file: vertex order agrees with the normals
+    const vs = p.map(flipX), ns = p.map(v => flipX(nf(v)));                       // load_model negates X on both
+    const ng = V.norm(V.cross(V.sub(vs[0], vs[2]), V.sub(vs[1], vs[2])));         // triangle.rs:280
+    tris.push({ vs, ns, ng, e1: V.sub(vs[1], vs[0]), e2: V.sub(vs[2], vs[0]) });
+  };
+  for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) { const a = at(i, j), b = at(i + 1, j), c = at(i + 1, j + 1), d = at(i, j + 1); push(a, b, c); push(a, c, d); }
+  mesh = tris; const t = tilt.value * Math.PI / 180;
+  if (bowl) { Ld = V.norm([Math.sin(t), Math.cos(t), 0.1]); const e = 68 * Math.PI / 180; cam = { o: [0, -0.35 + 5 * Math.sin(e), 5 * Math.cos(e)], at: [0, -0.35, 0], k: 0.215 }; }
+  else { const a = Math.PI / 2 + t * 0.7; Ld = V.norm([Math.sin(a), 0.3, Math.cos(a)]); cam = { o: [0, 0.6, 5], at: [0, 0, 0], k: 0.225 }; }
+  cam.f = V.norm(V.sub(cam.at, cam.o)); cam.r = V.norm(V.cross(cam.f, [0, 1, 0])); cam.u = V.cross(cam.r, cam.f);
+}
+function closest(o, d, any) { // Moller-Trumbore, written out for speed
+  let best = null, bt = Infinity;
+  for (const T of mesh) {
+    const { e1, e2 } = T, v = T.vs[0];
+    const px = d[1] * e2[2] - d[2] * e2[1], py = d[2] * e2[0] - d[0] * e2[2], pz = d[0] * e2[1] - d[1] * e2[0], det = e1[0] * px + e1[1] * py + e1[2] * pz;
+    if (det === 0) continue; const iv = 1 / det, tx = o[0] - v[0], ty = o[1] - v[1], tz = o[2] - v[2], u = (tx * px + ty * py + tz * pz) * iv; if (u < 0 || u > 1) continue;
+    const qx = ty * e1[2] - tz * e1[1], qy = tz * e1[0] - tx * e1[2], qz = tx * e1[1] - ty * e1[0], w = (d[0] * qx + d[1] * qy + d[2] * qz) * iv; if (w < 0 || u + w > 1) continue;
+    const t = (e2[0] * qx + e2[1] * qy + e2[2] * qz) * iv; if (t < 2.3e-16 || t >= bt) continue;
+    if (any) return true; bt = t; best = { t, T, bs: [1 - u - w, u, w] };
+  }
+  return best;
+}
+const shade = fixed => (x, y, w, h) => {
+  const sx = (2 * (x + .5) / w - 1) * cam.k, sy = (1 - 2 * (y + .5) / h) * cam.k * h / w, d = V.norm(V.add(cam.f, V.add(V.mul(cam.r, sx), V.mul(cam.u, sy))));
+  const hit = closest(cam.o, d); if (!hit) return [0.012, 0.014, 0.018];
+  const { T, bs } = hit, p = blend(T.vs, bs), sn = V.norm(blend(T.ns, bs)), ff = V.dot(T.ng, sn) < 0 ? V.mul(T.ng, -1) : T.ng; // face_forward
+  const amb = 0.035, wo = V.mul(d, -1), cos = V.dot(Ld, sn); let v = amb;
+  const reflect = V.dot(Ld, ff) * V.dot(wo, ff) > 0;
+  if (cos > 0 && (side.value ? reflect : V.dot(wo, sn) > 0)) {
+    const q = shadingPosition(p, T.vs, T.ns, bs, fixed ? ff : T.ng);
+    if (!closest(V.add(q, V.mul(Ld, 1e-9)), Ld, true)) v += 0.62 * Math.max(0, Math.cos(1.002 * Math.acos(Math.min(1, cos)))); // with shift_cos_in
+  }
+  return [v, v * 0.93, v * 0.82];
+};
+build();
+const i1 = kit.image('#im-now', 200, 200, shade(false)), i2 = kit.image('#im-want', 200, 200, shade(true));
+function draw3() {
+  build(); i1?.(); i2?.();
+  kit.$('#c3').querySelectorAll('output')[0].textContent = mesh.length + ' triangles';
+  kit.$('#note3').textContent = shape.value === 'bowl' ? 'Bowl: every lit point is moved under its own facet, so almost no direct light survives.'
+    : side.value ? 'Sphere: no difference. The side test rejects the light before the shadow ray is traced.'
+      : 'Sphere, side test off: with the right normal the shadow edge becomes smooth. Without it the facets still block the light.';
+}
+draw3();
+
+/* ---------------- table ---------------- */
+{
+  const r = 0.12, z = Math.sqrt(1 - r * r), base = [0, 1, 2].map(i => { const a = 2 * Math.PI * i / 3 + 0.3; return [r * Math.cos(a), r * Math.sin(a), z]; }), bs = [1 / 3, 1 / 3, 1 / 3];
+  for (const [mir, convex] of [[false, true], [false, false], [true, true], [true, false]]) {
+    let vs = convex ? base : [base[1], base[0], base[2]], ns = vs.map(v => convex ? v : V.mul(v, -1));
+    if (mir) { vs = vs.map(flipX); ns = ns.map(flipX); }
+    const ng = V.norm(V.cross(V.sub(vs[0], vs[2]), V.sub(vs[1], vs[2]))), p = blend(vs, bs), sn = V.norm(blend(ns, bs)), ok = V.dot(ng, sn) < 0 ? V.mul(ng, -1) : ng;
+    const say = n => { const m = V.dot(V.sub(shadingPosition(p, vs, ns, bs, n), p), sn); return Math.abs(m) < 1e-9 ? 'does not move' : `${f(Math.abs(m), 4)} ${m > 0 ? 'outwards' : 'into the surface'}`; };
+    kit.$('#tab tbody').append(kit.el('tr', {}, ...[mir ? 'Mirrored, as loaded' : 'Not mirrored', convex ? 'convex' : 'concave', say(ng), say(ok)].map(t => kit.el('td', {}, t))));
+  }
+}
+</script>
+</body>
+</html>

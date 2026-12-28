@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bug 5: light sampling through rough glass is always zero</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<h1>Light sampling through rough glass is always zero</h1>
+<p class="lede">A light seen through rough (frosted) glass comes out too dark. The smaller the light and the rougher the glass, the more light goes missing. More samples don't help: the image gets less noisy, but stays too dark.</p>
+<p class="where"><code>src/bsdf.rs:203</code> and <code>src/bsdf.rs:273</code>, <code>shift_cos_in</code>. Confidence: cause confirmed.</p>
+
+<figure class="fig">
+  <div class="controls" id="c1"></div>
+  <div class="cols">
+    <div><p class="pane-title"><i class="key got"></i>Now</p><canvas id="imNow" role="img" aria-label="Render of a square light under rough glass with the current code"></canvas></div>
+    <div><p class="pane-title"><i class="key want"></i>Correct</p><canvas id="imWant" role="img" aria-label="The same render with the light sample kept"></canvas></div>
+  </div>
+  <div class="reads" id="r1"></div>
+  <figcaption>A square light below a rough glass surface, seen from above at an angle. Each pixel averages 32 runs of a JavaScript port of <code>estimate_direct</code>, so the noise is real. Simplified: one glass surface with the light on the inner side, no reflections, and both images shown at twice their brightness. The numbers are for the spot where you look at the middle of the light, with a light of L = 1.</figcaption>
+</figure>
+
+<h2>Where the light disappears</h2>
+<p>A <em>BSDF</em> describes how much light goes from an incoming direction <code>wi</code> to the viewing direction <code>wo</code>. <code>Bsdf::f</code> multiplies it by a small correction for the <em>shadow terminator</em>, the edge where a surface turns away from the light. Drag <code>wi</code> around the surface and watch that correction.</p>
+
+<figure class="fig">
+  <div class="controls" id="c2"></div>
+  <div class="cols">
+    <div><p class="pane-title"><i class="key got"></i>Now</p><canvas id="lobeNow"></canvas></div>
+    <div><p class="pane-title"><i class="key want"></i>Correct</p><canvas id="lobeWant"></canvas></div>
+  </div>
+  <div class="reads" id="r2"></div>
+  <figcaption>The filled shapes show how strongly light from each direction reaches <code>wo</code> after the correction (roughness 0.5, IOR 1.5). The upper shape is reflection, the lower one transmission. Each is scaled to its own peak, because reflection is much weaker. The dashed outline is the part that was multiplied by zero.</figcaption>
+</figure>
+
+<p>This is the call and the function behind it:</p>
+<pre><code>// shadow terminator offset
+f *= shift_cos_in(<mark>wi_world.dot(&amp;self.shading_normal)</mark>, 1.002);</code></pre>
+<pre><code>fn shift_cos_in(cos_in: f64, frequency_multiplier: f64) -> f64 {
+    let cos_in = cos_in.min(1.0);
+    let angle = cos_in.acos();
+    (angle * frequency_multiplier).cos()<mark>.max(0.0)</mark> / cos_in
+}</code></pre>
+<ol>
+  <li>For <strong>reflected</strong> light, <code>wi</code> is on the side of the normal. The cosine is positive and the factor is almost exactly 1, dropping to 0 just before 90°.</li>
+  <li>For <strong>transmitted</strong> light, <code>wi</code> is on the other side. The angle is more than 90°, so the cosine is negative.</li>
+  <li><code>.max(0.0)</code> turns every negative cosine into zero. That is right for an opaque surface, where nothing arrives from behind, but in glass it is exactly where the light comes from.</li>
+</ol>
+
+<figure class="fig">
+  <div class="legend"><span><i class="key got"></i>Now</span><span><i class="key want"></i>Correct</span></div>
+  <canvas id="chart"></canvas>
+  <figcaption>The factor for every angle. Below 90° the two lines lie on top of each other. The dashed marker follows <code>wi</code> in the figure above. "Correct" here measures the angle from whichever side <code>wi</code> is on.</figcaption>
+</figure>
+
+<h2>Why this loses energy and doesn't just add noise</h2>
+<p><code>estimate_direct</code> looks for light in two ways. <em>Light sampling</em> picks a point on the light. <em>BSDF sampling</em> picks a direction the material likes and checks if it hits the light. <em>Multiple importance sampling</em> (MIS) adds the two, with weights that sum to 1 for each direction, so no light is counted twice.</p>
+<p>Each technique therefore supplies only <em>its share</em> of the answer. If one always returns zero, its share is gone. The other still holds back, because its weight assumes the first one is doing its part.</p>
+
+<figure class="fig">
+  <div class="controls" id="c3"></div>
+  <div class="legend"><span><i class="key got"></i>Now</span><span><i class="key want"></i>Correct</span></div>
+  <canvas id="bars" role="img" aria-label="Contribution of light sampling and BSDF sampling, now and correct"></canvas>
+  <div class="reads" id="r3"></div>
+  <figcaption>Average of 30,000 samples at one point, looking at the middle of the light, about 17° from the normal. The light is 1 unit below the surface. As a check, BSDF sampling on its own, without MIS weights, gives the same total as the correct version, apart from noise.</figcaption>
+</figure>
+<p>Try a large light with low roughness: BSDF sampling almost always hits it, gets nearly all the weight, and little is lost. A small light with high roughness leaves most of the work to light sampling, so most of the light is lost.</p>
+<p>The test in <code>bugs.md</code> measured 0.283 with MIS and 0.410 with BSDF sampling alone. Its exact setup wasn't written down, so this page can't repeat it exactly, but the starting values above give a similar gap.</p>
+
+<h2>How to investigate</h2>
+<p><strong>Hint:</strong> should this factor depend on which side <code>wi</code> is on? Also, <code>Bsdf::sample_f</code> doesn't apply the factor at all, so the two MIS techniques use slightly different BSDFs.</p>
+<p>A useful experiment: put a light behind rough glass and compare the average of <code>estimate_direct</code> with BSDF sampling alone. They should agree for every light size.</p>
+<details><summary>Why does the picture still show some light, if the factor is zero?</summary><p>The light that is left comes from BSDF sampling. <code>Bsdf::sample_f</code> computes its own <code>f</code> and never calls <code>shift_cos_in</code>, so transmitted directions survive there.</p></details>
+<details><summary>Would removing the MIS weights also give the right brightness?</summary><p>For this case, yes: BSDF sampling alone is correct on average. But it is very noisy for small lights, because few sampled directions hit them. That is the case light sampling is there for.</p></details>
+<details><summary>What happens at exactly 90°?</summary><p>There <code>cos_in</code> is 0 and the clamped cosine above it is 0 too, so the function computes 0/0, which is NaN. It is rare, but worth handling when you decide what the factor should do.</p></details>
+<p><strong>Read:</strong> <a href="https://pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting">PBRT 14.3</a> for direct lighting and 13.10 for MIS.</p>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(5);
+(() => {
+  const V = kit.V, f = x => kit.f(x + 0, 3), N = 1.5, DEPTH = 1;
+  // ---- Ported from src/bsdf: local shading space, z is the shading normal ----
+  const cos2Phi = w => { const s2 = Math.max(0, 1 - w[2] * w[2]); return s2 === 0 ? 1 : kit.clamp(w[0] * w[0] / s2); };
+  const tan2 = w => Math.max(0, 1 - w[2] * w[2]) / (w[2] * w[2]);
+  const D = (wh, a) => { const t = tan2(wh); if (!isFinite(t)) return 0; const c4 = wh[2] ** 4, e = t / (a * a); return 1 / (Math.PI * a * a * c4 * (1 + e) * (1 + e)); };
+  const lambda = (w, a) => { const t = tan2(w); return isFinite(t) ? (-1 + Math.sqrt(1 + a * a * t)) / 2 : 0; };
+  const G = (wo, wi, a) => 1 / (1 + lambda(wo, a) + lambda(wi, a));
+  const distPdf = (wo, wh, a) => D(wh, a) / (1 + lambda(wo, a)) * Math.abs(V.dot(wh, wo)) / Math.abs(wo[2]);
+  const fresnel = (c, n) => { // FresnelDielectric::new(1.0, n)
+    let ei = 1, et = n; c = kit.clamp(c, -1, 1); if (c <= 0) { [ei, et] = [et, ei]; c = -c; }
+    const st = ei / et * Math.sqrt(Math.max(0, 1 - c * c)); if (st >= 1) return 1;
+    const ct = Math.sqrt(1 - st * st), p = (et * c - ei * ct) / (et * c + ei * ct), s = (ei * c - et * ct) / (ei * c + et * ct);
+    return (p * p + s * s) / 2;
+  };
+  const refract = (w, m, r) => { const c = V.dot(m, w), s2 = r * r * Math.max(0, 1 - c * c); if (s2 > 1) return null; return V.add(V.mul(w, -r), V.mul(m, r * c - Math.sqrt(1 - s2))); };
+  // MicrofacetTransmission::f and ::pdf (transmission colour 1)
+  const fT = (wo, wi, a, n) => {
+    if (wo[2] * wi[2] >= 0) return 0; const eta = wo[2] > 0 ? n : 1 / n; let wh = V.norm(V.add(wo, V.mul(wi, eta))); if (wh[2] < 0) wh = V.mul(wh, -1);
+    const o = V.dot(wo, wh), i = V.dot(wi, wh); if (o * i > 0) return 0; const q = o + eta * i;
+    return (1 - fresnel(o, n)) * Math.abs(D(wh, a) * G(wo, wi, a) * i * o / (wi[2] * wo[2] * q * q)); // eta^2 * factor^2 = 1
+  };
+  const pdfT = (wo, wi, a, n) => {
+    if (wo[2] * wi[2] >= 0) return 0; const eta = wo[2] > 0 ? n : 1 / n, wh = V.norm(V.add(wo, V.mul(wi, eta)));
+    const o = V.dot(wo, wh), i = V.dot(wi, wh); if (o * i > 0) return 0; const q = o + eta * i;
+    return distPdf(wo, wh, a) * Math.abs(eta * eta * i / (q * q));
+  };
+  // TrowbridgeReitzDistribution::sample_wh with sample_visible_area = true
+  const sampleWh = (wo, a, u1, u2) => {
+    const flip = wo[2] < 0, w = flip ? V.mul(wo, -1) : wo, s = V.norm([a * w[0], a * w[1], w[2]]), c = s[2]; let sx, sy;
+    if (c > 0.9999) { const r = Math.sqrt(u1 / (1 - u1)), p = 2 * Math.PI * u2; sx = r * Math.cos(p); sy = r * Math.sin(p); }
+    else {
+      const b = Math.sqrt(Math.max(0, 1 - c * c)) / c, g1 = 2 / (1 + Math.sqrt(1 + b * b)), A = 2 * u1 / g1 - 1; let t = 1 / (A * A - 1); if (t > 1e10) t = 1e10;
+      const d = Math.sqrt(Math.max(0, b * b * t * t - (A * A - b * b) * t)), x1 = b * t - d, x2 = b * t + d; sx = A < 0 || x2 > 1 / b ? x1 : x2;
+      const S = u2 > 0.5 ? 1 : -1; u2 = u2 > 0.5 ? 2 * (u2 - 0.5) : 2 * (0.5 - u2);
+      sy = S * (u2 * (u2 * (u2 * 0.27385 - 0.73369) + 0.46341)) / (u2 * (u2 * (u2 * 0.093073 + 0.309420) - 1) + 0.597999) * Math.sqrt(1 + sx * sx);
+    }
+    const st = Math.sqrt(Math.max(0, 1 - c * c)), cp = st === 0 ? 1 : s[0] / st, sp = st === 0 ? 1 : s[1] / st;
+    const wh = V.norm([-a * (cp * sx - sp * sy), -a * (sp * sx + cp * sy), 1]); return flip ? V.mul(wh, -1) : wh;
+  };
+  // MicrofacetReflection::pdf, only needed because both lobes share the pdf
+  const pdfR = (wo, wi, a) => { if (wo[2] * wi[2] <= 0) return 0; const wh = V.norm(V.add(wo, wi)); return distPdf(wo, wh, a) / (4 * V.dot(wo, wh)); };
+  // shift_cos_in, with the same 1.002 as the call in Bsdf::f
+  const shiftNow = cosIn => { const c = Math.min(cosIn, 1); return Math.max(0, Math.cos(Math.acos(c) * 1.002)) / c; };
+  const shiftWant = cosIn => shiftNow(Math.abs(cosIn));
+  const power = (f, g) => f * f / (f * f + g * g);
+  /* One estimate_direct at p = [x, y, 0] on the glass surface. Light: square of half-size s at z = -d, L = 1, facing up.
+     Returns [light half now, light half correct, BSDF half, BSDF sampling alone]. */
+  const direct = (wo, p, a, n, s, d, u) => {
+    const area = 4 * s * s, lightPdf = wi => { if (wi[2] >= 0) return 0; const t = -d / wi[2]; return Math.abs(p[0] + wi[0] * t) <= s && Math.abs(p[1] + wi[1] * t) <= s ? t * t / (-wi[2] * area) : 0; };
+    let now = 0, want = 0, bsdf = 0, alone = 0;
+    const wl = V.norm([(2 * u() - 1) * s - p[0], (2 * u() - 1) * s - p[1], -d]), pl = lightPdf(wl);
+    if (pl > 1e-6) { const v = fT(wo, wl, a, n) * -wl[2] * power(pl, pdfT(wo, wl, a, n) / 2) / pl; now = v * shiftNow(wl[2]); want = v * shiftWant(wl[2]); }
+    if (u() < 0.5) { // sample_f picks reflection or transmission with equal chance; reflected directions never reach this light
+      const wh = sampleWh(wo, a, u(), u()), wi = V.dot(wo, wh) < 0 ? null : refract(wo, wh, 1 / n);
+      if (wi && wi[2] < 0) { const pb = pdfT(wo, wi, a, n) / 2, pi = lightPdf(wi); if (pb > 1e-6 && pi > 1e-6) { alone = fT(wo, wi, a, n) * -wi[2] / pb; bsdf = alone * power(pb, pi); } }
+    }
+    return [now, want, bsdf, alone];
+  };
+  // MicrofacetReflection::f, for the upper lobe in the drag figure
+  const fR = (wo, wi, a, n) => { const wh = V.norm(V.add(wo, wi)); return D(wh, a) * G(wo, wi, a) * fresnel(V.dot(wi, wh), n) / (4 * wi[2] * wo[2]); };
+  const estimate = (wo, p, rough, s, count, seed) => {
+    const u = kit.rng(seed), t = [0, 0, 0, 0];
+    for (let i = 0; i < count; i++) { const r = direct(wo, p, rough * rough, N, s, DEPTH, u); for (let k = 0; k < 4; k++) t[k] += r[k] / count; }
+    return t;
+  };
+
+  /* ---- figure 1: render ---- */
+  const later = fn => { let t; return () => { clearTimeout(t); t = setTimeout(fn, 30); }; };
+  const up1 = later(() => { draw1(); im1(); im2(); });
+  const rough = kit.slider('#c1', { label: 'Roughness of the glass', min: 0.3, max: 1, step: 0.05, value: 0.6, fmt: v => kit.f(v, 2), on: up1 });
+  const size = kit.slider('#c1', { label: 'Width of the light', min: 0.2, max: 2, step: 0.1, value: 1, fmt: v => kit.f(v, 1), on: up1 });
+  const cam = [0, -1.6, 3.2], fwd = V.norm(V.sub([0, -0.05, 0], cam)), right = [1, 0, 0], upv = V.cross(right, fwd);
+  const shade = pick => (x, y, w, h) => {
+    const dir = V.norm(V.add(fwd, V.add(V.mul(right, (x + .5 - w / 2) / h * 0.95), V.mul(upv, -(y + .5 - h / 2) / h * 0.95))));
+    const p = V.add(cam, V.mul(dir, -cam[2] / dir[2])), t = estimate(V.mul(dir, -1), p, rough.value, size.value / 2, 32, y * w + x + 1);
+    const v = 2 * (t[pick] + t[2]) + 0.012; return [v, v * .97, v * .9];
+  };
+  const im1 = kit.image('#imNow', 138, 96, shade(0)), im2 = kit.image('#imWant', 138, 96, shade(1));
+  const a1 = kit.readout('#r1', 'Now', 'got'), a2 = kit.readout('#r1', 'Correct', 'want'), a3 = kit.readout('#r1', 'Light lost');
+  // the surface point where the refracted view ray hits the middle of the light
+  const aim = wo => { const t = refract(wo, [0, 0, 1], 1 / N); return [t[0] * DEPTH / t[2], t[1] * DEPTH / t[2], 0]; };
+  const woCam = V.norm(cam);
+  const draw1 = () => { const t = estimate(woCam, aim(woCam), rough.value, size.value / 2, 30000, 7), n = t[0] + t[2], w = t[1] + t[2]; a1(f(n)); a2(f(w)); a3(Math.round(100 * (1 - n / w)) + '%'); };
+
+  /* ---- figure 2: drag wi ---- */
+  let ang = 155 * Math.PI / 180; // signed angle from the normal, positive = right
+  const wo2 = [-Math.sin(.7), 0, Math.cos(.7)], A2 = .25, dirOf = t => [Math.sin(t), 0, Math.cos(t)];
+  const raw = t => { const w = dirOf(t); return w[2] > 0 ? fR(wo2, w, A2, N) * w[2] : fT(wo2, w, A2, N) * -w[2]; };
+  const ts = Array.from({ length: 721 }, (_, i) => -Math.PI + i * Math.PI / 360);
+  const peak = up => Math.max(...ts.filter(t => (Math.cos(t) > 0) === up).map(raw)), pu = peak(true), pd = peak(false);
+  const rel = t => raw(t) / (Math.cos(t) > 0 ? pu : pd);
+  const geo = (w, h) => ({ cx: w / 2, cy: h / 2, R: Math.min(w / 2, h / 2) - 24 });
+  const pane = (key, shift) => (ctx, w, h, c) => {
+    const { cx, cy, R } = geo(w, h);
+    ctx.fillStyle = c.solid; ctx.globalAlpha = .35; ctx.fillRect(0, cy, w, h - cy); ctx.globalAlpha = 1;
+    kit.line(ctx, 0, cy, w, cy, c.ink2, 1.5);
+    kit.text(ctx, 'air', 10, 16, c.ink2); kit.text(ctx, 'glass', 10, h - 16, c.ink2);
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.strokeStyle = c.rule; ctx.lineWidth = 1; ctx.stroke();
+    const lobe = (up, fac) => { ctx.beginPath(); ctx.moveTo(cx, cy); for (const t of ts0(up)) { const r = R * .82 * rel(t) * fac(Math.cos(t)); ctx.lineTo(cx + r * Math.sin(t), cy - r * Math.cos(t)); } ctx.closePath(); };
+    for (const up of [true, false]) {
+      lobe(up, shift); ctx.globalAlpha = .28; ctx.fillStyle = c[key]; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = c[key]; ctx.lineWidth = 2; ctx.stroke();
+      if (key === 'got' && !up) { lobe(up, () => 1); ctx.strokeStyle = c.ink2; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]); ctx.stroke(); ctx.setLineDash([]); }
+    }
+    kit.arrow(ctx, cx, cy, cx, cy - R, c.ink2, 1.5); if (ang > 0 || ang < -.6) kit.text(ctx, 'normal', cx - 8, cy - R - 10, c.ink2, { align: 'right' });
+    const o = [cx + wo2[0] * R, cy - wo2[2] * R]; kit.arrow(ctx, cx, cy, o[0], o[1], c.ink2, 2); kit.text(ctx, 'wo', o[0] - 10, o[1] - 10, c.ink2, { align: 'right', weight: 600 });
+    const s = Math.sin(ang), k = Math.cos(ang); kit.line(ctx, cx, cy, cx + s * R, cy - k * R, c.ink, 2);
+    kit.dot(ctx, cx + s * R, cy - k * R, 8, c.ink, c.surface);
+    kit.text(ctx, 'wi', cx + s * R + (s < 0 ? -14 : 14), cy - k * R + (k > 0 ? -6 : 6), c.ink, { align: s < 0 ? 'right' : 'left', weight: 600, halo: c.surface });
+  };
+  const ts0 = up => up ? ts.filter(t => Math.cos(t) > 1e-9) : [...ts.filter(t => t > 0 && Math.cos(t) < -1e-9), ...ts.filter(t => t < 0 && Math.cos(t) < -1e-9)];
+  const H = w => Math.min(340, Math.max(270, w * .8));
+  const p1 = kit.canvas('#lobeNow', H, pane('got', shiftNow)), p2 = kit.canvas('#lobeWant', H, pane('want', shiftWant));
+  const deg = () => Math.abs(ang) * 180 / Math.PI;
+  const b0 = kit.readout('#r2', 'wi · normal'), b1 = kit.readout('#r2', 'Factor now', 'got'), b2 = kit.readout('#r2', 'Factor correct', 'want');
+  const chart = kit.lineChart('#chart', () => ({ x: [0, 180], y: [0, 1.1], xLabel: 'Angle between wi and the normal (degrees)', yLabel: 'Factor', xTicks: [0, 45, 90, 135, 180], yTicks: [0, .5, 1], xFmt: v => kit.f(v, 0), yFmt: v => kit.f(v + 0, 2), marker: deg(),
+    series: [{ name: 'Correct', key: 'want', f: x => shiftWant(Math.cos(x * Math.PI / 180)) }, { name: 'Now', key: 'got', f: x => shiftNow(Math.cos(x * Math.PI / 180)) + 0 }] }), 240);
+  const draw2 = () => { p1(); p2(); chart(); const c = Math.cos(ang); b0(kit.f(c, 3)); b1(f(shiftNow(c))); b2(f(shiftWant(c))); };
+  const sl = kit.slider('#c2', { label: 'Angle between wi and the normal', min: 0, max: 180, step: 1, value: 155, fmt: v => v + '°', on: v => { if (!busy) { ang = (ang < 0 ? -1 : 1) * v * Math.PI / 180; draw2(); } } });
+  let busy = false;
+  for (const id of ['#lobeNow', '#lobeWant']) kit.drag(id, (x, y) => { const e = kit.$(id), g = geo(e.clientWidth, e.clientHeight); ang = Math.atan2(x - g.cx, g.cy - y); busy = true; sl.set(Math.round(deg())); busy = false; draw2(); });
+
+  /* ---- figure 3: MIS halves ---- */
+  let T = [0, 0, 0, 0]; const wo3 = V.norm([.3, 0, 1]);
+  const bars = kit.canvas('#bars', 236, (ctx, w, h, c) => {
+    const x0 = w < 480 ? 104 : 140, W = w - x0 - 58, max = .45;
+    [['Light sampling', T[0], T[1]], ['BSDF sampling', T[2], T[2]], ['Total', T[0] + T[2], T[1] + T[2]]].forEach(([name, got, want], i) => {
+      const y = 12 + i * 78; kit.text(ctx, name, x0 - 12, y + 23, c.ink, { align: 'right', weight: i === 2 ? 600 : 400 });
+      [[got, 'got'], [want, 'want']].forEach(([v, k], j) => {
+        const yy = y + j * 24, L = W * v / max; ctx.fillStyle = c[k];
+        if (L > .5) { ctx.beginPath(); ctx.roundRect(x0, yy, Math.max(L, 4), 22, [0, 4, 4, 0]); ctx.fill(); }
+        kit.text(ctx, f(v), x0 + L + 8, yy + 11, c.ink);
+      });
+    });
+    kit.line(ctx, x0, 6, x0, h - 12, c.ink2, 1);
+  });
+  const d1 = kit.readout('#r3', 'BSDF sampling alone, no MIS'), d2 = kit.readout('#r3', 'Light lost');
+  const draw3 = () => { T = estimate(wo3, aim(wo3), r3.value, s3.value / 2, 30000, 11); bars(); d1(f(T[3])); d2(Math.round(100 * (1 - (T[0] + T[2]) / (T[1] + T[2]))) + '%'); };
+  const up3 = later(draw3);
+  const r3 = kit.slider('#c3', { label: 'Roughness of the glass', min: 0.3, max: 1, step: 0.05, value: 0.6, fmt: v => kit.f(v, 2), on: up3 });
+  const s3 = kit.slider('#c3', { label: 'Width of the light', min: 0.2, max: 4, step: 0.1, value: 1, fmt: v => kit.f(v, 1), on: up3 });
+  draw1(); draw2(); draw3();
+})();
+</script>
+</body>
+</html>

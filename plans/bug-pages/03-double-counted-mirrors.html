@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lights in mirrors are counted twice</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .probe { position: relative; cursor: crosshair; }
+  .probe .ring { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1.5px #000, inset 0 0 0 1.5px #000; pointer-events: none; }
+  .note { border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; margin: 20px 0; max-width: 72ch; }
+  .note p:last-child { margin: 0; }
+  #flags input { width: 18px; height: 18px; accent-color: var(--ink); margin: 0; vertical-align: middle; }
+  #flags td, #flags th { padding-right: 22px; }
+  .verdicts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; margin-top: 18px; }
+  .verdicts p { margin: 0; font-size: 15px; }
+  .group { display: grid; gap: 5px; font-size: 15px; }
+  #stepText { min-height: 5em; margin: 12px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Lights in mirrors are counted twice</h1>
+  <p class="lede">A lamp seen in a perfect mirror should look exactly as bright as the lamp itself. Here its reflection comes out twice as bright, and so does the reflection of an environment map. Ordinary surfaces seen in the same mirror look normal.</p>
+  <p class="where"><code>src/bsdf.rs:89</code>, <code>:143</code>, <code>:161</code>, <code>:195</code>, <code>:223</code> and <code>BXDFTYPES::ALL</code> at <code>:287</code>. Cause confirmed: measured, and changing only this cause gave the expected value.</p>
+
+  <figure class="fig">
+    <div class="controls" id="sceneCtl"></div>
+    <div class="cols">
+      <div>
+        <p class="pane-title"><i class="key got"></i><span id="gotTitle"></span></p>
+        <div class="probe"><canvas id="got"></canvas><i class="ring"></i></div>
+      </div>
+      <div>
+        <p class="pane-title"><i class="key want"></i>Correct</p>
+        <div class="probe"><canvas id="want"></canvas><i class="ring"></i></div>
+      </div>
+    </div>
+    <div class="reads" id="sceneReads"></div>
+    <figcaption>Point at a pixel to see its value. The orange ball is a lamp. Behind it stands a flat mirror, and next to it a mirror ball. This is a small path tracer in JavaScript that follows the rules in <code>tracer.rs</code> for mirrors. The doubled lamp was measured. The doubled sky follows from the code. The floor is simplified: direct lamp light plus a constant fill, the same in both images.</figcaption>
+  </figure>
+
+  <div class="note">
+    <p><strong>Your working copy looks different right now.</strong> This page shows the committed code, where a mirror sample has a pdf of 1. In your uncommitted changes, <code>SpecularReflection::pdf()</code> returns <code>0.0</code> (related to <a href="04-specular-pdf.html">bug 4</a>). <code>sample_f</code> takes its pdf from that same function (<code>src/bsdf/specular_reflection.rs:37</code>), so mirror samples are dropped and mirrors turn black. The flag check that causes this bug hasn’t changed, so the double count returns once <code>sample_f</code> reports 1 again. This is from reading the code.</p>
+  </div>
+
+  <h2>Follow one path</h2>
+  <p>A path tracer has two ways to find a light. At every hit, <code>estimate_direct</code> looks for light arriving there directly. Separately, <code>trace</code> sends the path onwards, and that ray may run into a light by itself. Each light should be added by only one of the two.</p>
+
+  <figure class="fig">
+    <div class="controls" id="stepCtl"></div>
+    <canvas id="path"></canvas>
+    <p id="stepText" aria-live="polite"></p>
+    <div class="reads" id="stepReads"></div>
+    <figcaption>The light has L = 1. The mirror case follows the committed code. The diffuse case has albedo 0.5 under a round light that covers a 40° half angle.</figcaption>
+  </figure>
+
+  <h2>Who is supposed to add the light?</h2>
+  <p>A <em>specular</em> surface sends light into one exact direction. Picking a random point on a lamp will never hit that direction, so light sampling can’t work for it. PBRT therefore splits the job:</p>
+  <ul>
+    <li><strong>Diffuse and glossy surfaces:</strong> <code>estimate_direct</code> adds the light. <code>trace</code> stays silent if the next ray hits it.</li>
+    <li><strong>Specular surfaces:</strong> <code>estimate_direct</code> skips them. <code>trace</code> adds the light when the next ray hits it.</li>
+  </ul>
+  <p>The second half works. <code>trace</code> remembers that the last bounce was specular (<code>src/tracer.rs:39</code>):</p>
+<pre><code>if bounce == 0 || specular_bounce {
+    // If we hit a light source on the first bounce or after a specular bounce, add its contribution</code></pre>
+  <p>The first half is also intended. <code>estimate_direct</code> asks for everything except specular (<code>src/tracer.rs:172</code>):</p>
+<pre><code>let bsdf_flags = BXDFTYPES::ALL &amp; !BXDFTYPES::SPECULAR;</code></pre>
+  <p>The request is right, but the check that handles it lets the mirror through (<code>src/bsdf.rs:89</code>):</p>
+<pre><code>if bxdf.get_type_flags().<mark>intersects(bxdf_types_flags)</mark> {
+    return Some(i);
+}</code></pre>
+
+  <h2>Why the mirror slips through</h2>
+  <p>Each lobe (one component of a material, such as its mirror part) carries flags. <code>intersects</code> means “at least one flag in common”. A mirror is <code>REFLECTION | SPECULAR</code>. Leaving <code>SPECULAR</code> out of the request doesn’t help, because <code>REFLECTION</code> is still there. PBRT’s <code>MatchesFlags</code> asks a stricter question: are <em>all</em> of the lobe’s flags allowed?</p>
+
+  <figure class="fig">
+    <div class="controls">
+      <div class="group"><span>Lobe</span><div id="lobePre"></div></div>
+      <div class="group"><span>Request</span><div id="reqPre"></div></div>
+    </div>
+    <div class="scroll"><table id="flags"><thead><tr><th>Flag</th><th>Lobe has it</th><th>Requested</th><th>In common</th></tr></thead><tbody></tbody></table></div>
+    <div class="verdicts">
+      <div><p class="pane-title"><i class="key got"></i>Now: at least one in common</p><p id="vNow"></p></div>
+      <div><p class="pane-title"><i class="key want"></i>PBRT: all lobe flags requested</p><p id="vWant"></p></div>
+    </div>
+    <figcaption>Tick any flag to try your own combination.</figcaption>
+  </figure>
+
+  <h3>The second trap: ALL is not all</h3>
+  <p><code>ALL</code> contains <code>REFRACTION</code>, but not <code>TRANSMISSION</code>:</p>
+<pre><code>const ALL = Self::REFLECTION.bits | <mark>Self::REFRACTION.bits</mark> | Self::DIFFUSE.bits |
+Self::SPECULAR.bits | Self::GLOSSY.bits;</code></pre>
+  <p>The loose check hides this, because glass lobes still match on <code>SPECULAR</code> or <code>GLOSSY</code>. The table shows what each lobe would do if only the check became strict.</p>
+  <div class="scroll"><table id="matrix"><thead><tr><th>Lobe</th><th>Request</th><th>Now</th><th>Strict check, ALL unchanged</th><th>Should match</th></tr></thead><tbody></tbody></table></div>
+
+  <p style="margin-top:20px"><strong>Read:</strong> PBRT 9.1 for <code>MatchesFlags</code>, and 14.3 for why specular lobes are left out of direct lighting.</p>
+
+  <h2>How to investigate</h2>
+  <p>Think about which side of <code>contains</code> each value belongs on: the lobe’s flags or the requested flags. Then look at <code>ALL</code>.</p>
+  <p>A good test scene has one perfect mirror and one area light with L = 1. A camera ray that reaches the light through the mirror should return exactly 1. There is no noise in this case, so one sample is enough.</p>
+  <details><summary>With two mirrors in a row, would the light be counted three times?</summary><p>No, still twice. At the first mirror, <code>estimate_direct</code> follows the reflection and finds the second mirror, which is not a light. Only the last mirror before the lamp adds an extra copy. You can check this in the first figure, where the flat mirror also shows the mirror ball.</p></details>
+  <details><summary>Does a lamp seen through smooth glass get counted twice as well?</summary><p>Not by this mistake alone. <code>SpecularTransmission</code> is <code>TRANSMISSION | SPECULAR</code>, and the direct light request contains neither, so it doesn’t match. This is luck: it only works because <code>TRANSMISSION</code> is missing from <code>ALL</code>. <code>GlassMaterial</code> does have the problem, but by way of <a href="13-lobe-index.html">bug 13</a>.</p></details>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(3);
+const { V, f, $ } = kit;
+
+/* ---------- 1. small mirror tracer, same light bookkeeping as trace() + estimate_direct() ---------- */
+const LAMP = { c: [-1.6, 0.95, 0.35], r: 0.42 }, BALL = { c: [1.75, 0.62, 0.9], r: 0.62 };
+const PANEL = { z: -1.4, x0: -1.6, x1: 1.1, y0: 0.12, y1: 2.35, frame: 0.07 };
+const TINT = [1, 0.62, 0.3];
+let L = 0.4, sky = true, version = 'one';
+const skyAt = d => sky ? V.mul([0.62, 0.8, 1], 0.1 + 0.24 * kit.clamp(d[1] * 1.6)) : [0, 0, 0];
+const sph = (o, d, s) => { const q = V.sub(o, s.c), b = V.dot(q, d), h = b * b - V.dot(q, q) + s.r * s.r; if (h < 0) return Infinity; const t = -b - Math.sqrt(h); return t > 1e-4 ? t : Infinity; };
+function hit(o, d) {
+  let t = Infinity, k = null;
+  const a = sph(o, d, LAMP); if (a < t) { t = a; k = 'lamp'; }
+  const b = sph(o, d, BALL); if (b < t) { t = b; k = 'ball'; }
+  if (d[1] < 0) { const g = -o[1] / d[1]; if (g > 1e-4 && g < t) { t = g; k = 'floor'; } }
+  const z = (PANEL.z - o[2]) / d[2];
+  if (z > 1e-4 && z < t) { const x = o[0] + z * d[0], y = o[1] + z * d[1], m = PANEL.frame;
+    if (x > PANEL.x0 - m && x < PANEL.x1 + m && y > PANEL.y0 - m && y < PANEL.y1 + m) { t = z; k = d[2] < 0 && x > PANEL.x0 && x < PANEL.x1 && y > PANEL.y0 && y < PANEL.y1 ? 'panel' : 'frame'; } }
+  return k && { t, k, p: V.add(o, V.mul(d, t)) };
+}
+const rand = kit.rng(4), DISC = Array.from({ length: 14 }, (_, i) => { const r = Math.sqrt((i + 0.5) / 14), a = i * 2.39996 + rand(); return [r * Math.cos(a), r * Math.sin(a)]; });
+function floorColor(p) {
+  const v = V.sub(LAMP.c, p), dist = V.len(v), w = V.mul(v, 1 / dist), a = V.norm(V.cross(w, [1, 0, 0])), b = V.cross(w, a);
+  let vis = 0; for (const [x, y] of DISC) { const q = V.add(v, V.add(V.mul(a, x * LAMP.r), V.mul(b, y * LAMP.r))), h = hit(V.add(p, [0, 1e-3, 0]), V.norm(q)); if (h && h.k === 'lamp') vis++; }
+  const alb = (Math.floor(p[0] * 1.4) + Math.floor(p[2] * 1.4)) & 1 ? 0.65 : 0.3;
+  const e = L * (LAMP.r / dist) ** 2 * w[1] * vis / DISC.length, fill = sky ? [0.16, 0.2, 0.25] : [0.07, 0.07, 0.07];
+  return TINT.map((c, i) => alb * (c * e * 2 + fill[i]));
+}
+/* emission met by a ray: an area light, or the sky (infinite light) on a miss */
+const emitted = (h, d) => !h ? skyAt(d) : h.k === 'lamp' ? V.mul(TINT, L) : [0, 0, 0];
+function radiance(o, d, mode, log) {
+  let l = [0, 0, 0], specular = false;
+  for (let bounce = 0; bounce < 6; bounce++) {
+    const h = hit(o, d);
+    if (bounce === 0 || specular) l = V.add(l, emitted(h, d));
+    log && log.push(h ? h.k : 'sky');
+    if (!h || h.k === 'lamp') break;
+    if (h.k === 'floor') { l = V.add(l, floorColor(h.p)); break; }
+    if (h.k === 'frame') { l = V.add(l, [0.05, 0.05, 0.05]); break; }
+    const n = h.k === 'ball' ? V.norm(V.sub(h.p, BALL.c)) : [0, 0, 1], wi = V.sub(d, V.mul(n, 2 * V.dot(d, n))), p = V.add(h.p, V.mul(n, 1e-4));
+    if (mode === 'zero') break;                                   // sample_f reports pdf 0: both callers drop it
+    if (mode === 'one') l = V.add(l, emitted(hit(p, wi), wi));    // estimate_direct samples the mirror lobe, weight 1
+    o = p; d = wi; specular = true;                               // f * cos / pdf = 1 for a perfect white mirror
+  }
+  return l;
+}
+const W = 360, H = 250, EYE = [0.15, 1.45, 5.2];
+const camRay = (x, y) => V.norm([(x / W - 0.5) * 2 * 0.52, (0.5 - y / H) * 2 * 0.52 * H / W - 0.06, -1]);
+const shade = mode => (x, y) => { let s = [0, 0, 0]; for (const [a, b] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) s = V.add(s, radiance(EYE, camRay(x + a, y + b), mode())); return V.mul(s, 0.25); };
+
+const vChoice = kit.choice('#sceneCtl', { label: 'Version of the code', options: [['one', 'Committed code'], ['zero', 'Working copy']], value: 'one', on: v => { version = v; all(); } });
+kit.choice('#sceneCtl', { label: 'Lights', options: [[true, 'Lamp and sky'], [false, 'Lamp only']], value: true, on: v => { sky = v; all(); } });
+kit.slider('#sceneCtl', { label: 'Lamp radiance L', min: 0.1, max: 1, step: 0.05, value: L, fmt: v => f(v, 2), on: v => { L = v; all(); } });
+const rPath = kit.readout('#sceneReads', 'Path of this pixel'), rGot = kit.readout('#sceneReads', 'Now', 'got'), rWant = kit.readout('#sceneReads', 'Correct', 'want'), rRatio = kit.readout('#sceneReads', 'Now ÷ correct');
+const drawGot = kit.image('#got', W, H, shade(() => version)), drawWant = kit.image('#want', W, H, shade(() => 'right'));
+let px = 0, py = 0;
+{ // start on the lamp's reflection in the flat mirror
+  let best = null; for (let y = 0; y < H && !best; y += 1) for (let x = 0; x < W; x++) { const g = []; radiance(EYE, camRay(x + .5, y + .5), 'right', g); if (g[0] === 'panel' && g[1] === 'lamp') { let y2 = y; for (;;) { const k = []; radiance(EYE, camRay(x + .5, y2 + 1.5), 'right', k); if (k[1] !== 'lamp') break; y2++; } best = [x, (y + y2) / 2 | 0]; break; } }
+  if (best) [px, py] = best;
+}
+const NAMES = { lamp: 'lamp', sky: 'sky', floor: 'floor', panel: 'mirror', ball: 'mirror ball', frame: 'frame' };
+function probe() {
+  const log = [], d = camRay(px + .5, py + .5), w = radiance(EYE, d, 'right', log), g = radiance(EYE, d, version);
+  document.querySelectorAll('.ring').forEach(r => { r.style.left = 100 * (px + .5) / W + '%'; r.style.top = 100 * (py + .5) / H + '%'; });
+  rPath('camera → ' + log.map(k => NAMES[k]).join(' → ')); rGot(f(g[0], 2)); rWant(f(w[0], 2)); rRatio(w[0] > 1e-6 ? f(g[0] / w[0], 1) + '×' : '–');
+}
+for (const id of ['#got', '#want']) for (const n of ['pointermove', 'pointerdown']) $(id).addEventListener(n, e => {
+  const r = $(id).getBoundingClientRect(); px = kit.clamp(Math.floor((e.clientX - r.left) / r.width * W), 0, W - 1); py = kit.clamp(Math.floor((e.clientY - r.top) / r.height * H), 0, H - 1); probe();
+});
+function all() { $('#gotTitle').textContent = version === 'one' ? 'Now, committed code' : 'Now, working copy: mirror samples dropped'; drawGot(); drawWant(); probe(); }
+all();
+
+/* ---------- 2. stepper ---------- */
+let surface = 'mirror', step = 0;
+const direct = 0.5 * Math.sin(40 * Math.PI / 180) ** 2; // albedo * L * sin^2 for a disc light straight above
+const STEPS = {
+  mirror: [
+    ['The camera ray hits the mirror. The mirror doesn’t emit light, so nothing is added.', 0, 0],
+    ['estimate_direct runs at the mirror. It asks for non-specular lobes, but the mirror passes the check. Its reflected ray finds the light, and L is added. In the correct version the mirror is skipped here.', 1, 0],
+    ['trace samples the mirror and sends the path along the same reflected direction. It sets specular_bounce to true. Nothing is added yet.', 1, 0],
+    ['The path hits the light. Because specular_bounce is true, trace adds L. Now the total is 2. It should be 1.', 2, 1]],
+  diffuse: [
+    ['The camera ray hits a diffuse surface. Nothing is added.', 0, 0],
+    ['estimate_direct runs. A diffuse lobe is not specular, so this is its job. It adds the light in both versions.', direct, direct],
+    ['trace picks a random direction for the next ray. specular_bounce is false.', direct, direct],
+    ['The path happens to hit the light. Because specular_bounce is false, trace adds nothing. The light was already counted, so both versions agree.', direct, direct]],
+};
+kit.choice('#stepCtl', { label: 'Surface', options: [['mirror', 'Mirror'], ['diffuse', 'Diffuse']], value: surface, on: v => { surface = v; step = 0; showStep(); } });
+const back = kit.button('#stepCtl', 'Back', () => { step = Math.max(0, step - 1); showStep(); });
+const next = kit.button('#stepCtl', 'Next step', () => { step = Math.min(3, step + 1); showStep(); });
+const sN = kit.readout('#stepReads', 'Step'), sG = kit.readout('#stepReads', 'Total now', 'got'), sW = kit.readout('#stepReads', 'Correct total', 'want');
+const drawPath = kit.canvas('#path', 270, (c, w, h, k) => {
+  const y = h - 34, mx = w * 0.45, cam = [Math.max(34, w * 0.12), 62], lx = mx + (mx - cam[0]) * 0.95, light = [Math.min(w - 48, lx), 44];
+  c.fillStyle = surface === 'mirror' ? k.solid : k.sunken; c.fillRect(w * 0.06, y, w * 0.88, 14);
+  kit.text(c, surface === 'mirror' ? 'Mirror' : 'Diffuse surface', w * 0.06, y + 24, k.ink2);
+  kit.line(c, light[0] - 38, light[1] - 6, light[0] + 38, light[1] - 6, k.light, 9); kit.text(c, 'Light, L = 1', light[0], light[1] - 26, k.ink, { align: 'center' });
+  kit.dot(c, cam[0], cam[1], 7, k.ink); kit.text(c, 'Camera', cam[0], cam[1] - 22, k.ink, { align: 'center' });
+  kit.arrow(c, cam[0], cam[1], mx, y - 2, k.ink, step === 0 ? 3 : 2);
+  const dx = light[0] - mx, dy = light[1] - y, n = Math.hypot(dx, dy), ox = -dy / n * 7, oy = dx / n * 7, end = [light[0], light[1] + 2];
+  if (step >= 1) {
+    kit.arrow(c, mx - ox, y - 2 - oy, end[0] - ox, end[1] - oy, k.got, step === 1 ? 3.5 : 2, [7, 6]);
+    kit.text(c, surface === 'mirror' ? 'estimate_direct: + 1' : 'estimate_direct: + ' + f(direct, 2), mx + dx * 0.42 - 16, y + dy * 0.42 - 18, k.ink, { align: 'right', halo: k.surface, weight: step === 1 ? 600 : 400 });
+  }
+  if (step >= 2) {
+    const s = step === 2 ? 0.5 : 1; kit.arrow(c, mx + ox, y - 2 + oy, mx + ox + (end[0] - mx) * s, y - 2 + oy + (end[1] - y + 2) * s, k.ink, 3);
+    if (step === 3) kit.text(c, surface === 'mirror' ? 'trace: + 1' : 'trace: + 0', mx + dx * 0.5 + 22, y + dy * 0.5 + 18, k.ink, { halo: k.surface, weight: 600 });
+  }
+});
+function showStep() { const [t, a, b] = STEPS[surface][step], n = surface === 'mirror' ? 0 : 2; $('#stepText').textContent = t; sN(`${step + 1} of 4`); sG(f(a, n)); sW(f(b, n)); back.disabled = step === 0; next.disabled = step === 3; drawPath(); }
+showStep();
+
+/* ---------- 3. flags, same bit values as bsdf.rs:281-288 ---------- */
+const F = { REFLECTION: 1, REFRACTION: 2, DIFFUSE: 4, SPECULAR: 8, TRANSMISSION: 16, GLOSSY: 32 };
+const ALL = F.REFLECTION | F.REFRACTION | F.DIFFUSE | F.SPECULAR | F.GLOSSY, DIRECT = ALL & ~F.SPECULAR;
+const LOBES = { 'Mirror': 1 | 8, 'Diffuse': 1 | 4, 'Rough reflection': 1 | 32, 'Smooth glass': 16 | 8, 'Rough glass': 16 | 32 };
+let lobe = LOBES.Mirror, req = DIRECT;
+const boxes = Object.entries(F).map(([name, bit]) => {
+  const mk = (who, get, set) => { const i = kit.el('input', { type: 'checkbox' }); i.setAttribute('aria-label', `${name}: ${who}`); i.onchange = () => { set(get() ^ bit); lobeC.set(null); reqC.set(null); }; return i; };
+  const a = mk('lobe has it', () => lobe, v => lobe = v), b = mk('requested', () => req, v => req = v), both = kit.el('td');
+  $('#flags tbody').append(kit.el('tr', {}, kit.el('td', {}, kit.el('code', {}, name)), kit.el('td', {}, a), kit.el('td', {}, b), both));
+  return { bit, a, b, both };
+});
+const lobeC = kit.choice('#lobePre', { label: 'Lobe', options: Object.entries(LOBES).map(([n, v]) => [v, n]), value: lobe, on: v => { if (v !== null) lobe = v; showFlags(); } });
+const reqC = kit.choice('#reqPre', { label: 'Request', options: [[DIRECT, 'Direct light'], [ALL, 'Next bounce (ALL)']], value: req, on: v => { if (v !== null) req = v; showFlags(); } });
+const names = b => Object.keys(F).filter(n => F[n] & b).join(', ');
+function showFlags() {
+  for (const r of boxes) { r.a.checked = !!(lobe & r.bit); r.b.checked = !!(req & r.bit); r.both.textContent = lobe & req & r.bit ? 'yes' : ''; }
+  const miss = lobe & ~req;
+  $('#vNow').textContent = lobe & req ? `Lobe is used. Shared: ${names(lobe & req)}.` : 'Lobe is skipped. No flag in common.';
+  $('#vWant').textContent = miss ? `Lobe is skipped. Not requested: ${names(miss)}.` : 'Lobe is used. Every flag was requested.';
+}
+showFlags();
+const FULL = ALL | F.TRANSMISSION;
+for (const [n, l] of Object.entries(LOBES)) for (const [rn, r, full] of [['Direct light', DIRECT, FULL & ~F.SPECULAR], ['Next bounce', ALL, FULL]]) {
+  const now = !!(l & r), strict = !(l & ~r), want = !(l & ~full), cell = v => { const ok = v === want; return kit.el('td', { style: ok ? '' : 'font-weight:600' }, (v ? 'used' : 'skipped') + (ok ? '' : ' ✕ wrong')); };
+  $('#matrix tbody').append(kit.el('tr', {}, kit.el('td', {}, n), kit.el('td', {}, rn), cell(now), cell(strict), kit.el('td', {}, want ? 'used' : 'skipped')));
+}
+</script>
+</body>
+</html>

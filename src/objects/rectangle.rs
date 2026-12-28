@@ -9,7 +9,7 @@ use crate::lights::Light;
 use crate::materials::Material;
 use crate::objects::ObjectTrait;
 use crate::renderer;
-use crate::renderer::{debug_write_pixel, debug_write_pixel_f64, Ray};
+use crate::renderer::{Ray, debug_write_pixel, debug_write_pixel_f64};
 use crate::surface_interaction::{Interaction, SurfaceInteraction};
 
 // RECTANGLE

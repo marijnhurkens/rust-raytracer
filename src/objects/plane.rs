@@ -10,7 +10,7 @@ use crate::materials::Material;
 use crate::objects::ObjectTrait;
 use crate::renderer;
 use crate::renderer::{
-    debug_write_pixel_f64, debug_write_pixel_f64_on_bounce, debug_write_pixel_on_bounce, Ray,
+    Ray, debug_write_pixel_f64, debug_write_pixel_f64_on_bounce, debug_write_pixel_on_bounce,
 };
 use crate::surface_interaction::{Interaction, SurfaceInteraction};
 

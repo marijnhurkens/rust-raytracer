@@ -1,6 +1,6 @@
 use bvh::bvh::Bvh;
-use image::codecs::avif::ColorSpace;
 use image::ImageReader;
+use image::codecs::avif::ColorSpace;
 use indicatif::ProgressBar;
 use nalgebra::{Matrix3, Matrix4, Point3, Rotation3, Translation3, Vector3};
 use std::borrow::BorrowMut;
@@ -13,23 +13,23 @@ use yaml_rust::YamlLoader;
 
 use crate::film::srgb_to_xyz;
 use crate::helpers::yaml_array_into_vector3;
+use crate::lights::Light;
 use crate::lights::area::AreaLight;
 use crate::lights::distant::DistantLight;
 use crate::lights::infinite_area::InfiniteAreaLight;
 use crate::lights::point::PointLight;
-use crate::lights::Light;
+use crate::materials::Material;
 use crate::materials::glass::GlassMaterial;
 use crate::materials::matte::MatteMaterial;
 use crate::materials::mirror::MirrorMaterial;
 use crate::materials::plastic::PlasticMaterial;
 use crate::materials::uber::UberMaterial;
-use crate::materials::Material;
 use crate::objects::plane::Plane;
 use crate::objects::rectangle::Rectangle;
 use crate::objects::sphere::Sphere;
 use crate::objects::triangle::Triangle;
 use crate::objects::{ArcObject, ObjectTrait};
-use crate::{yaml_array_into_point3, Object};
+use crate::{Object, yaml_array_into_point3};
 
 pub struct Scene {
     pub bg_color: Vector3<f64>,
@@ -248,12 +248,12 @@ fn load_model(model_file: &Path, _up_axis: &str) -> (Vec<ArcObject>, Vec<Arc<Mes
 
         let color = material
             .and_then(|m| {
-                m.diffuse.and_then(|diffuse| {
-                    Some(srgb_to_xyz(Vector3::new(
+                m.diffuse.map(|diffuse| {
+                    srgb_to_xyz(Vector3::new(
                         diffuse[0] as f64,
                         diffuse[1] as f64,
                         diffuse[2] as f64,
-                    )))
+                    ))
                 })
             })
             .unwrap_or(Vector3::repeat(0.8));
@@ -276,7 +276,7 @@ fn load_model(model_file: &Path, _up_axis: &str) -> (Vec<ArcObject>, Vec<Arc<Mes
         // };
 
         let ior = material
-            .and_then(|material| material.optical_density.and_then(|ni| Some(ni as f64)))
+            .and_then(|material| material.optical_density.map(|ni| ni as f64))
             .unwrap_or(1.5);
 
         let roughness = if let Some(material) = material {
@@ -308,12 +308,8 @@ fn load_model(model_file: &Path, _up_axis: &str) -> (Vec<ArcObject>, Vec<Arc<Mes
 
         let specular = material
             .and_then(|m| {
-                m.specular.and_then(|specular| {
-                    Some(Vector3::new(
-                        specular[0] as f64,
-                        specular[1] as f64,
-                        specular[2] as f64,
-                    ))
+                m.specular.map(|specular| {
+                    Vector3::new(specular[0] as f64, specular[1] as f64, specular[2] as f64)
                 })
             })
             .unwrap_or(Vector3::repeat(0.0));

@@ -5,8 +5,8 @@ use bvh::aabb::{Aabb, Bounded};
 use bvh::bounding_hierarchy::BHShape;
 use nalgebra::{Point3, Vector3};
 
-use crate::lights::area::AreaLight;
 use crate::lights::Light;
+use crate::lights::area::AreaLight;
 use crate::materials::Material;
 use crate::objects::plane::Plane;
 use crate::objects::rectangle::Rectangle;

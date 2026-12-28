@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bug 4: A mirror lobe reports the wrong probability</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .three { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
+  .sw { display: inline-block; width: 11px; height: 11px; border-radius: 3px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>A mirror lobe reports the wrong probability</h1>
+  <p class="lede">A smooth material (roughness below 0.001) loses light. In the last commit its <em>diffuse</em> colour came out about six times too dark. The working tree has a change that brings the diffuse back, but now the <em>mirror reflection</em> is gone instead.</p>
+  <p class="where"><code>src/bsdf/specular_reflection.rs:31</code> and <code>:37</code>, <code>src/bsdf.rs:140</code>. Committed version: cause confirmed, by measurement. Working tree: from reading the code; it changed after <code>plans/bugs.md</code> was written.</p>
+
+  <figure class="fig">
+    <div class="controls" id="c1"></div>
+    <div class="cols three">
+      <div><p class="pane-title"><i class="key third"></i>Committed: <code>pdf()</code> is 1</p><canvas id="s0"></canvas></div>
+      <div><p class="pane-title"><i class="key got"></i>Now: <code>pdf()</code> is 0</p><canvas id="s1"></canvas></div>
+      <div><p class="pane-title"><i class="key want"></i>Correct</p><canvas id="s2"></canvas></div>
+    </div>
+    <figcaption id="cap1"></figcaption>
+  </figure>
+
+  <h2>Two questions, two answers</h2>
+  <p>A material is a set of <em>lobes</em>: separate ways to scatter light. A smooth painted surface has a diffuse lobe and a mirror lobe. The renderer picks one at random, lets it choose a direction <code>wi</code>, and divides the light by the <em>pdf</em>: how likely that direction was.</p>
+  <p>Each lobe has to answer two different questions:</p>
+  <ul>
+    <li><code>sample_f</code>: “you pick a direction, how likely was it?” A mirror has only one choice, so the answer is <strong>1</strong>.</li>
+    <li><code>pdf</code>: “someone else picked this direction, how likely were you to pick it too?” A mirror would need an exact hit on a single direction, so the answer is <strong>0</strong>.</li>
+  </ul>
+  <p>Drag <code>wi</code> below to see what each answer does to the total.</p>
+
+  <figure class="fig">
+    <div class="controls" id="c2"></div>
+    <div class="cols">
+      <canvas id="hemi"></canvas>
+      <div>
+        <div class="legend"><span><i class="sw" style="background:var(--solid)"></i>From the diffuse lobe</span><span><i class="sw" style="background:var(--ink-2)"></i>From the mirror lobe</span></div>
+        <canvas id="bars"></canvas>
+      </div>
+    </div>
+    <div class="reads" id="r2"></div>
+    <figcaption>Material: <code>Kd</code> 0.8, <code>Ks</code> 0.5, index of refraction 1.5. The numbers under the figure are what the path’s light is multiplied by: <code>f · cos θ / pdf</code>. Each lobe is chosen half of the time, so a correct diffuse sample has 1.6, which averages to 0.8. Simplified: the smooth materials in <code>cornell</code> and <code>triangle</code> also have a transmission lobe (<code>Tf</code> 1), so there the choice is between three lobes and the numbers differ.</figcaption>
+  </figure>
+
+  <h2>What the code does now</h2>
+  <p>The mirror’s <code>pdf()</code> now gives the right answer to the second question. But <code>sample_f</code> uses the same function to answer the first one:</p>
+<pre><code>fn pdf(&amp;self, _wo: Vector3&lt;f64&gt;, _wi: Vector3&lt;f64&gt;) -&gt; f64 {
+    0.0
+}
+
+fn sample_f(&amp;self, _point: Point2&lt;f64&gt;, wo: Vector3&lt;f64&gt;) -&gt; (Vector3&lt;f64&gt;, f64, Vector3&lt;f64&gt;) {
+    let wi = Vector3::new(-wo.x, -wo.y, wo.z);
+    <mark>let pdf = self.pdf(wo, wi);</mark></code></pre>
+  <p class="where"><code>src/bsdf/specular_reflection.rs:31-37</code>. In commit <code>4997918</code> the first function returned <code>1.0</code>.</p>
+  <p>So the mirror says its own choice had probability 0. <code>Bsdf::sample_f</code> treats that as “no valid sample” (<code>src/bsdf.rs:129</code>) and <code>trace</code> ends the path. Every path that picks the mirror lobe is lost. <code>SpecularTransmission::sample_f</code> doesn’t have this problem: it returns a literal <code>1.0</code>.</p>
+
+  <h3>There is a second problem behind it</h3>
+  <p>After a lobe has picked a direction, the other lobes’ pdfs are added:</p>
+<pre><code>if !bxdf.get_type_flags().contains(BXDFTYPES::SPECULAR) <mark>||</mark> matching_bxdf_count &gt; 1 {</code></pre>
+  <p class="where"><code>src/bsdf.rs:140</code></p>
+  <p>PBRT uses “and” here. With “or”, the sum also runs when the <em>mirror</em> made the choice, and the diffuse pdf is added to the mirror’s 1. Choose “Mirror lobe” in the figure above: that is the extra piece in the committed bar. It dims the reflection by up to 24%. Today it is hidden, because the path ends before reaching this line.</p>
+
+  <h2>The jump at roughness 0.001</h2>
+  <p><code>UberMaterial</code> uses perfect mirror lobes below roughness 0.001 and microfacet lobes above it (<code>src/materials/uber.rs:61</code>). Microfacet lobes have a real pdf, so they are fine. In a correct renderer you should hardly see where the switch happens.</p>
+  <figure class="fig">
+    <div class="controls" id="c3"></div>
+    <div class="legend"><span><i class="key third"></i>Committed</span><span><i class="key got"></i>Now</span><span><i class="key want"></i>Correct</span></div>
+    <canvas id="chart"></canvas>
+    <div class="reads" id="r3"></div>
+    <figcaption>Total reflectance: the part of the light that is reflected when it comes equally from all sides. Right of the step the three lines are the same. The numbers are for roughness 0. Try a large angle: the mirror part grows, and so does what is missing now.</figcaption>
+    <details><summary>Compare with the measured values</summary>
+      <div class="scroll"><table>
+        <thead><tr><th>Version</th><th>Measured in the Rust code</th><th>This page, at 30°</th></tr></thead>
+        <tbody id="tb"></tbody>
+      </table></div>
+    </details>
+  </figure>
+
+  <h2>How to investigate</h2>
+  <p>Render a scene with a smooth material and compare it with the same material at roughness 0.002. Then look at the two tests that assert a pdf: <code>test_specular_reflection_sample_f</code> and <code>test_specular_reflection_pdf</code>. Both expect <code>1.0</code>, so with the current code both should fail.</p>
+  <details><summary>Which of the two tests is right?</summary><p>The first one. It asks <code>sample_f</code> about the direction it chose itself, and 1 is correct there. The second asks <code>pdf()</code> about a direction, even if it happens to be exactly the mirror direction, and the answer should be 0. Its expected value was written to match the bug.</p></details>
+  <details><summary>Why did a pure mirror look right before the change?</summary><p>With a single lobe nothing is added and nothing is averaged. The wrong <code>pdf()</code> was only called through <code>sample_f</code>, where 1 happens to be correct. The error needed a second lobe to show up. Now it is the other way around: choose “Pure mirror” in the first figure.</p></details>
+  <p><strong>Read:</strong> PBRT 8.2 (specular reflection and transmission, on why <code>Pdf()</code> is 0) and 14.1 (sampling reflection functions, for <code>BSDF::Sample_f</code>).</p>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(4);
+const { V, f, clamp } = kit, PI = Math.PI;
+
+/* ---- formulas from src/bsdf ---- */
+// FresnelDielectric::evaluate, 1.0 -> 1.5, from outside
+const fresnel = c => {
+  const si = Math.sqrt(Math.max(0, 1 - c * c)), st = si / 1.5, ct = Math.sqrt(1 - st * st);
+  const a = (1.5 * c - ct) / (1.5 * c + ct), b = (c - 1.5 * ct) / (c + 1.5 * ct);
+  return (a * a + b * b) / 2;
+};
+const lambertPdf = c => c / PI;
+// Weight of the diffuse lobe's own samples, times its 1/2 chance: Kd * p / (p + mirrorPdf)
+// Weight of the mirror lobe in each version, already times its 1/2 chance. two = is there a diffuse lobe as well?
+const mirrorWeight = (mode, F, c, two) => mode === 1 ? 0 : mode === 0 && two ? F / (1 + lambertPdf(c)) : F;
+// TrowbridgeReitz, alpha = roughness^2, visible normals. Returns [wi, F*G/G1] in local space
+const micro = (wo, a, u, v) => {
+  const h = V.norm([a * wo[0], a * wo[1], wo[2]]), l = Math.hypot(h[0], h[1]);
+  const t1 = l > 1e-9 ? [-h[1] / l, h[0] / l, 0] : [1, 0, 0], t2 = V.cross(h, t1);
+  const r = Math.sqrt(u), p = 2 * PI * v, x = r * Math.cos(p), s = (1 + h[2]) / 2;
+  const y = (1 - s) * Math.sqrt(1 - x * x) + s * r * Math.sin(p), z = Math.sqrt(Math.max(0, 1 - x * x - y * y));
+  const n = V.add(V.add(V.mul(t1, x), V.mul(t2, y)), V.mul(h, z)), wh = V.norm([a * n[0], a * n[1], Math.max(1e-9, n[2])]);
+  const d = V.dot(wo, wh), wi = V.sub(V.mul(wh, 2 * d), wo);
+  if (wi[2] <= 0) return [wi, 0];
+  const lam = w => (Math.sqrt(1 + a * a * Math.max(0, 1 - w[2] ** 2) / w[2] ** 2) - 1) / 2;
+  return [wi, fresnel(clamp(d)) * (1 + lam(wo)) / (1 + lam(wo) + lam(wi))];
+};
+
+/* ---- figure 1: spheres ---- */
+const L = V.norm([-0.55, 0.62, 0.62]), Lx = V.norm(V.cross([0, 1, 0], L)), Ly = V.cross(L, Lx);
+const smooth = (a, b, x) => { x = clamp((x - a) / (b - a)); return x * x * (3 - 2 * x); };
+const env = d => {
+  let c;
+  if (d[1] < 0) { // checker floor, 1 unit below
+    const u = d[0] / -d[1], v = d[2] / -d[1], fade = Math.exp(-Math.hypot(u, v) / 7);
+    const k = (Math.floor(u * 0.9) + Math.floor(v * 0.9)) & 1 ? 0.36 : 0.12, m = 0.2 + (k - 0.2) * fade; c = [m, m * 0.95, m * 0.88];
+  } else { const t = Math.sqrt(d[1]); c = [0.2 + 0.1 * (1 - t), 0.24 + 0.08 * (1 - t), 0.32 + 0.02 * (1 - t)]; }
+  const z = V.dot(d, L);
+  if (z > 0) { // window light, two by two panes
+    const x = Math.abs(V.dot(d, Lx) / z), y = Math.abs(V.dot(d, Ly) / z), e = 0.02;
+    const w = (1 - smooth(0.42 - e, 0.42 + e, x)) * (1 - smooth(0.42 - e, 0.42 + e, y)) * smooth(0.02, 0.05, x) * smooth(0.02, 0.05, y);
+    c = [c[0] + 14 * w, c[1] + 13.4 * w, c[2] + 12.4 * w];
+  }
+  return c;
+};
+// Diffuse light per normal, for the committed and the correct pdf (integrated once, over 5000 directions)
+const NT = 24, NP = 48, QT = 50, QP = 100, dirs = [];
+for (let i = 0; i < QT; i++) for (let j = 0; j < QP; j++) {
+  const y = 1 - 2 * (i + .5) / QT, s = Math.sqrt(1 - y * y), p = 2 * PI * (j + .5) / QP, d = [s * Math.cos(p), y, s * Math.sin(p)];
+  dirs.push([d, V.mul(env(d), 4 * PI / (QT * QP))]);
+}
+const table = [];
+for (let i = 0; i <= NT; i++) for (let j = 0; j < NP; j++) {
+  const t = PI * i / NT, p = 2 * PI * j / NP, n = [Math.sin(t) * Math.cos(p), Math.cos(t), Math.sin(t) * Math.sin(p)];
+  const a = [0, 0, 0], b = [0, 0, 0];
+  for (const [d, e] of dirs) { const c = V.dot(n, d); if (c <= 0) continue; const q = lambertPdf(c), w = q / (q + 1);
+    for (let k = 0; k < 3; k++) { b[k] += q * e[k]; a[k] += q * w * e[k]; } }
+  table.push([a, b, b]);
+}
+const diffuse = (n, mode) => {
+  const t = Math.acos(clamp(n[1], -1, 1)) / PI * NT, p = ((Math.atan2(n[2], n[0]) / (2 * PI) + 1) % 1) * NP;
+  const i = Math.min(NT - 1, Math.floor(t)), j = Math.floor(p) % NP, x = t - i, y = p - Math.floor(p), k = (j + 1) % NP;
+  const g = (r, c) => mode === 0 ? table[r * NP + c][0] : table[r * NP + c][1];
+  return V.add(V.mul(V.add(V.mul(g(i, j), 1 - y), V.mul(g(i, k), y)), 1 - x), V.mul(V.add(V.mul(g(i + 1, j), 1 - y), V.mul(g(i + 1, k), y)), x));
+};
+const MATS = {
+  paint: { kd: [0.8, 0.16, 0.1], ks: 0.5, F: fresnel },
+  lacquer: { kd: [0.03, 0.05, 0.09], ks: 1, F: fresnel },
+  mirror: { kd: [0, 0, 0], ks: 0.95, F: () => 1, only: true },
+};
+let mat = 'paint';
+const rFmt = v => v <= -4 ? '0' : (10 ** v).toPrecision(2).replace(/e.*/, '');
+const rough = kit.slider('#c1', { label: 'Roughness', min: -4, max: 0, step: 0.05, value: -4, fmt: v => v <= -4 ? '0' : f(10 ** v, v < -2 ? 4 : v < -1 ? 3 : 2), on: () => u1() });
+kit.choice('#c1', { label: 'Material', options: [['paint', 'Red paint'], ['lacquer', 'Dark lacquer'], ['mirror', 'Pure mirror']], value: mat, on: v => { mat = v; u1(); } });
+const rnd = kit.rng(4), S = 36, uv = Array.from({ length: S }, (_, i) => [((i % 6) + rnd()) / 6, (Math.floor(i / 6) + rnd()) / 6]);
+const shade = mode => (px, py, w, h) => {
+  const x = (px + .5 - w / 2) / (w / 2), y = (h / 2 - py - .5) / (w / 2), R = 0.84, r = Math.hypot(x, y);
+  const bg = V.mul(env(V.norm([x * 0.8, y * 0.8 + 0.02, -1])), 0.55), cover = clamp((R - r) * w / 2 + .5);
+  if (!cover) return bg;
+  const m = MATS[mat], k = Math.min(1, 0.999 * R / Math.max(r, 1e-9)), nx = x / R * Math.min(1, k), ny = y / R * Math.min(1, k);
+  const n = [nx, ny, Math.sqrt(Math.max(1e-3, 1 - nx * nx - ny * ny))], c = n[2], al = 10 ** rough.value;
+  let col = [0, 0, 0];
+  if (al < 1e-3 || rough.value <= -4 || m.only) {
+    col = V.had(m.kd, diffuse(n, mode));
+    col = V.add(col, V.mul(env(V.sub(V.mul(n, 2 * c), [0, 0, 1])), m.ks * mirrorWeight(mode, m.F(c), c, !m.only)));
+  } else {
+    col = V.had(m.kd, diffuse(n, 2));
+    const s = Math.hypot(n[0], n[1]), X = s > 1e-6 ? [n[0] * c / s, n[1] * c / s, -s] : [1, 0, 0], Y = V.cross(n, X); // wo = +z
+    const wo = [V.dot([0, 0, 1], X), 0, c];
+    for (const [a, b] of uv) { const [wi, g] = micro(wo, Math.max(al, 1e-3) ** 2, a, b);
+      if (g) col = V.add(col, V.mul(env(V.add(V.add(V.mul(X, wi[0]), V.mul(Y, wi[1])), V.mul(n, wi[2]))), m.ks * g / S)); }
+  }
+  return V.add(V.mul(col, 0.55 * cover), V.mul(bg, 1 - cover)); // 0.55: exposure, so the paint doesn't clip
+};
+const imgs = [0, 1, 2].map(m => kit.image('#s' + m, 260, 260, shade(m)));
+const u1 = () => {
+  imgs.forEach(r => r());
+  const smoothNow = 10 ** rough.value < 0.001 - 1e-9;
+  const tail = ' Computed with the formulas from <code>src/bsdf</code>, averaged instead of sampled at random, so there is no noise. The sphere is lit by its surroundings only; it has no shadow.';
+  kit.$('#cap1').innerHTML = (mat === 'mirror'
+    ? 'This is <code>MirrorMaterial</code>, which has no roughness, so the slider does nothing here. It was right in the last commit and is black now.'
+    : smoothNow ? 'Look at the window reflected in the sphere, and at the body colour. Move the roughness up past 0.001 and all three become the same.'
+      : 'Above roughness 0.001 the material uses microfacet lobes instead of a mirror lobe, so all three are the same.') + tail;
+};
+u1();
+
+/* ---- figure 2: pdf of one direction ---- */
+const TO = 35 * PI / 180, KD = 0.8, KS = 0.5; let ti = 5 * PI / 180, who = 'diffuse', geo;
+const whoC = kit.choice('#c2', { label: 'Which lobe chose wi', options: [['diffuse', 'Diffuse lobe chose wi'], ['mirror', 'Mirror lobe chose wi']], value: who, on: v => { who = v; if (v === 'mirror') ti = TO; u2(); } });
+const hemi = kit.canvas('#hemi', 250, (x, w, h, c) => {
+  const ox = w / 2, oy = h - 26, R = Math.min(w / 2 - 34, h - 56); geo = { ox, oy };
+  x.strokeStyle = c.rule; x.lineWidth = 1; x.beginPath(); x.arc(ox, oy, R, PI, 0); x.stroke();
+  // diffuse pdf as a polar shape: a circle touching the surface
+  x.fillStyle = c.solid; x.globalAlpha = .55; x.beginPath(); x.arc(ox, oy - R * .3, R * .3, 0, 7); x.fill(); x.globalAlpha = 1;
+  kit.line(x, 12, oy, w - 12, oy, c.ink2, 2);
+  const P = (a, r) => [ox + Math.sin(a) * r, oy - Math.cos(a) * r];
+  kit.line(x, ox, oy, ox, oy - R, c.grid, 1);
+  const [mx, my] = P(TO, R); kit.line(x, ox, oy, mx, my, c.ink2, 1.5, [6, 4]);
+  const [vx, vy] = P(-TO, R); kit.arrow(x, ox, oy, vx, vy, c.ink2, 2);
+  const [ix, iy] = P(ti, R * .97); kit.arrow(x, ox, oy, ix, iy, c.ink, 3); kit.dot(x, ix, iy, 7, c.ink, c.surface);
+  kit.text(x, 'wo', vx - 6, vy - 12, c.ink2, { align: 'right', halo: c.surface });
+  const near = Math.abs(ti - TO) < 0.3;
+  if (!near) kit.text(x, 'mirror direction', mx + 6, my - 12, c.ink2, { halo: c.surface });
+  kit.text(x, who === 'mirror' ? 'wi (mirror direction)' : 'wi (drag)', ix + (ti < 0 ? -10 : 10), iy - 14, c.ink, { weight: 600, align: ti < 0 ? 'right' : 'left', halo: c.surface });
+  kit.text(x, 'diffuse pdf', ox, oy + 14, c.ink2, { align: 'center', size: 13 });
+});
+kit.drag('#hemi', (x, y) => { if (!geo) return; ti = clamp(Math.atan2(x - geo.ox, Math.max(1, geo.oy - y)), -1.45, 1.45); if (who !== 'diffuse') whoC.set('diffuse'); else u2(); });
+// [diffuse part, mirror part] of the final pdf, after dividing by the 2 lobes
+const parts = () => { const p = lambertPdf(Math.cos(ti)) / 2;
+  return who === 'diffuse' ? [[p, .5], [p, 0], [p, 0]] : [[p, .5], [0, 0], [0, .5]]; };
+const bars = kit.canvas('#bars', 206, (x, w, h, c) => {
+  const names = ['Committed', 'Now', 'Correct'], keys = ['third', 'got', 'want'], X = v => v / 0.7 * (w - 50);
+  parts().forEach(([d, m], i) => { const y = 10 + i * 66;
+    x.fillStyle = c[keys[i]]; x.beginPath(); x.roundRect(1, y - 5, 11, 11, 3); x.fill();
+    kit.text(x, names[i], 19, y, c.ink, { weight: 600 });
+    const a = X(d), b = X(m), g = d && m ? 2 : 0; let e = 0;
+    if (d) { x.fillStyle = c.solid; x.beginPath(); x.roundRect(0, y + 14, a, 22, m ? 0 : [0, 4, 4, 0]); x.fill(); e = a; }
+    if (m) { x.fillStyle = c.ink2; x.beginPath(); x.roundRect(e + g, y + 14, b - g, 22, [0, 4, 4, 0]); x.fill(); e += b; }
+    kit.line(x, 0, y + 13, 0, y + 37, c.rule, 2);
+    kit.text(x, d + m ? f(d + m) : '0: the path ends here', e + 8, y + 25, c.ink);
+  });
+});
+const rd = [['Weight, committed', 'third'], ['Weight, now', 'got'], ['Weight, correct', 'want']].map(([l, k]) => kit.readout('#r2', l, k));
+const u2 = () => { hemi(); bars(); const c = Math.cos(ti), top = who === 'diffuse' ? KD * lambertPdf(c) : KS * fresnel(c);
+  parts().forEach(([d, m], i) => rd[i](d + m ? f(top / (d + m)) : 'lost')); };
+u2();
+
+/* ---- figure 3: reflectance against roughness ---- */
+let kept = 0; for (let i = 0; i < 2000; i++) { const m = (i + .5) / 2000, q = m / PI; kept += 2 * m * q / (1 + q) / 2000; }
+const refl0 = (mode, c) => KD * (mode === 0 ? kept : 1) + KS * mirrorWeight(mode, fresnel(c), c, true);
+const roughRefl = (r, c, N = 24) => { const wo = [Math.sqrt(1 - c * c), 0, c]; let s = 0;
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) s += micro(wo, r * r, (i + .5) / N, (j + .5) / N)[1]; return KD + KS * s / (N * N); };
+let curve, cosV;
+const calc = a => { cosV = Math.cos(a * PI / 180); curve = Array.from({ length: 31 }, (_, i) => roughRefl(10 ** (-3 + i / 10), cosV)); };
+const at = mode => r => { if (r < 1e-3) return refl0(mode, cosV); const t = clamp((Math.log10(r) + 3) * 10, 0, 30), i = Math.min(29, Math.floor(t)); return kit.lerp(curve[i], curve[i + 1], t - i); };
+const ang = kit.slider('#c3', { label: 'Viewing angle from the normal', min: 0, max: 80, step: 1, value: 30, fmt: v => v + '°', on: () => u3() });
+calc(30);
+const chart = kit.lineChart('#chart', () => ({ x: [1e-4, 1], y: [0, 1], xLog: true, xLabel: 'Roughness', yLabel: 'Total reflectance', xTicks: [1e-4, 1e-3, 1e-2, .1, 1], yTicks: [0, .25, .5, .75, 1],
+  xFmt: v => String(+v.toPrecision(2)), yFmt: v => f(v, 2),
+  series: [{ name: 'Committed', key: 'third', f: at(0) }, { name: 'Now', key: 'got', f: at(1) }, { name: 'Correct', key: 'want', f: at(2) }] }), 280);
+const r3 = [['Committed', 'third'], ['Now', 'got'], ['Correct', 'want']].map(([l, k]) => kit.readout('#r3', l, k));
+const u3 = () => { calc(ang.value); chart(); r3.forEach((s, i) => s(f(refl0(i, cosV)))); };
+u3();
+const c30 = Math.cos(PI / 6);
+for (const row of [['Committed, roughness 0', '0.153', f(refl0(0, c30))], ['Now, roughness 0', 'not measured', f(refl0(1, c30))], ['Correct, roughness 0', '0.821 (expected value)', f(refl0(2, c30))], ['Roughness 0.5', '0.818', f(roughRefl(.5, c30, 64))]])
+  kit.$('#tb').append(kit.el('tr', {}, ...row.map(t => kit.el('td', {}, t))));
+</script>
+</body>
+</html>

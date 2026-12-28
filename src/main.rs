@@ -19,8 +19,8 @@ use ggez::input::keyboard;
 use ggez::input::keyboard::KeyCode;
 use ggez::winit::dpi::LogicalSize;
 use ggez::winit::keyboard::Key;
-use ggez::{event, GameError};
 use ggez::{Context, GameResult};
+use ggez::{GameError, event};
 use nalgebra::{Point2, Vector2};
 use yaml_rust::YamlLoader;
 
@@ -28,11 +28,11 @@ use denoise::denoise;
 use film::{Film, FilterMethod};
 use helpers::{yaml_array_into_point2, yaml_array_into_point3, yaml_into_u32};
 use objects::Object;
-use renderer::{DebugBuffer, ThreadMessage, DEBUG_BUFFER};
+use renderer::{DEBUG_BUFFER, DebugBuffer, ThreadMessage};
 
 use crate::camera::Camera;
 use crate::helpers::Bounds;
-use crate::renderer::{debug_write_pixel_f64, Settings};
+use crate::renderer::{Settings, debug_write_pixel_f64};
 use crate::sampler::SobolSampler;
 
 mod bsdf;
@@ -111,7 +111,7 @@ impl event::EventHandler for MainState {
             return Ok(());
         }
 
-        if ctx.time.ticks() % 3 == 0 {
+        if ctx.time.ticks().is_multiple_of(3) {
             self.redraw = true;
         }
 
@@ -126,10 +126,10 @@ impl event::EventHandler for MainState {
             .is_logical_key_pressed(&Key::Character("d".into()));
 
         let message = self.receiver.try_recv();
-        if let Ok(message) = message {
-            if message.finished {
-                self.running_threads -= 1;
-            }
+        if let Ok(message) = message
+            && message.finished
+        {
+            self.running_threads -= 1;
         }
 
         if self.running_threads == 0 && !self.finished {
@@ -160,8 +160,8 @@ impl event::EventHandler for MainState {
             && !self.debug_albedo
             && !self.debug_buffer;
 
-        let image = if use_cache && self.cached_image.is_some() {
-            self.cached_image.as_ref().unwrap().clone()
+        let image = if use_cache && let Some(image) = &self.cached_image {
+            image.clone()
         } else {
             let film = self.film.read().unwrap();
             let image_width = film.image_size.x;

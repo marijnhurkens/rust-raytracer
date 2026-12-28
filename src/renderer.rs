@@ -46,9 +46,9 @@ lazy_static! {
 }
 
 thread_local! {
-    static CURRENT_X: RefCell<u32> = RefCell::new(0);
-    static CURRENT_Y: RefCell<u32> = RefCell::new(0);
-    pub static CURRENT_BOUNCE: RefCell<u32> = RefCell::new(0);
+    static CURRENT_X: RefCell<u32> = const  {RefCell::new(0) };
+    static CURRENT_Y: RefCell<u32> = const { RefCell::new(0)};
+    pub static CURRENT_BOUNCE: RefCell<u32> = const { RefCell::new(0) };
 }
 
 pub struct ThreadMessage {
@@ -165,7 +165,9 @@ pub fn render(
             let nano_seconds = secs * 1_000_000_000 + sub_nanos as u64;
             let nano_seconds_per_sample = (nano_seconds as f64 / samples_done as f64).round();
 
-            println!("Thread {thread_id} done, {samples_done} rendered, {nano_seconds_per_sample} ns per sample");
+            println!(
+                "Thread {thread_id} done, {samples_done} rendered, {nano_seconds_per_sample} ns per sample"
+            );
 
             thread_sender
                 .send(ThreadMessage {

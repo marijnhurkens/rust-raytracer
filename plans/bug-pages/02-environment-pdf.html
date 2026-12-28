@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bug 2: environment light pdf is wrong</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>#now, #ok { outline: 1px solid var(--rule); }</style>
+</head>
+<body>
+<main>
+<h1>The environment light reports the wrong pdf</h1>
+<p class="lede">Objects lit by the environment map come out far too dark. Making the sky twice as bright does not make them twice as bright, and a bright patch of sky is worth less than it should be.</p>
+<p class="where"><code>src/lights/infinite_area.rs:67</code> (<code>sample_irradiance</code>) and <code>:87</code> (<code>pdf_incidence</code>). Confidence: cause confirmed.</p>
+
+<figure class="fig">
+  <div class="controls" id="c1"></div>
+  <div class="cols">
+    <div><p class="pane-title"><i class="key got"></i>Now</p><canvas id="now" role="img" aria-label="Sphere lit by the sky, as the code computes it now"></canvas></div>
+    <div><p class="pane-title"><i class="key want"></i>Correct</p><canvas id="ok" role="img" aria-label="Sphere lit by the sky, computed correctly"></canvas></div>
+  </div>
+  <div class="reads" id="r1"></div>
+  <figcaption>A grey sphere that reflects half the light (albedo 0.5), lit only by the sky. “Overhead” is everything within 60° of straight up. When both sliders match, every point on the sphere should be exactly half as bright as the sky. The pictures show the average each estimator settles on after infinitely many samples, so there is no noise.</figcaption>
+</figure>
+
+<h2>What a pdf has to do here</h2>
+<p>To find how much light reaches a point, the renderer picks a random direction, looks up the light there, and divides by the <em>pdf</em>: how likely that direction was to be picked, per unit of solid angle (area on a sphere of directions). Dividing makes up for picking some directions more often than others. It only works if the pdf describes how the direction was <em>really</em> picked.</p>
+<p>This code picks both angles uniformly, without looking at the image. Its real pdf is <code>1 / (2π² sin θ)</code>, where θ is the angle from straight up. The sky's brightness plays no part in that.</p>
+
+<h2>Problem 1: the brightness cancels out</h2>
+<pre><code>let pdf = if sin_theta != 0.0 {
+    <mark>self.environment_emitting(ray).max()</mark> / (2.0 * PI * PI * sin_theta)
+} else {
+    0.0
+};</code></pre>
+<p>The pdf is multiplied by the radiance <var>L</var> of the chosen direction. In <code>tracer.rs</code> the same <var>L</var> is then multiplied in as light and divided out as pdf. What remains no longer depends on <var>L</var>, except through the MIS weight below. For a coloured sky, <code>max()</code> takes the largest channel, so the hue survives but the brightness does not.</p>
+<p>PBRT has a similar-looking factor, <code>mapPdf</code>. Its sampler deliberately picks bright pixels more often, and <code>mapPdf</code> is the normalised density of that choice. Here nothing favours bright pixels, so there is nothing to compensate for.</p>
+
+<figure class="fig">
+  <div class="legend"><span><i class="key got"></i>Now</span><span><i class="key want"></i>Correct (0.5 · L)</span></div>
+  <canvas id="chart" role="img" aria-label="Floor brightness against sky brightness"></canvas>
+  <figcaption>An upward-facing floor under an even sky. The correct line is straight: double the light, double the result.</figcaption>
+  <details><summary>Compare with the numbers measured in the Rust code</summary>
+    <div class="scroll"><table><thead><tr><th>Sky L</th><th>Rust code, measured</th><th>This page, now</th><th>Expected</th></tr></thead><tbody id="tb"></tbody></table></div>
+    <p class="cap">The Rust numbers come from random samples, so the last digit can differ.</p></details>
+</figure>
+
+<h2>Problem 2: the two techniques don't agree</h2>
+<p>Direct light is estimated in two ways: pick a direction from the light, or pick one from the material (the BSDF). <em>Multiple importance sampling</em> (MIS) uses both and gives each a weight, so that no light is counted twice or missed. The weights compare the two pdfs, and for any one direction they must add up to 1.</p>
+<pre><code>fn pdf_incidence(&amp;self, interaction: &amp;Interaction, wi: Vector3&lt;f64&gt;) -&gt; f64 {
+    <mark>1.0</mark>
+}</code></pre>
+<p><code>pdf_incidence</code> answers: “the BSDF picked this direction; how likely was the light sampler to pick it?” It always says 1.0, while <code>sample_irradiance</code> gives another number for the very same direction. Each technique leaves the work to the other, and some of the light is never counted.</p>
+
+<figure class="fig">
+  <div class="controls" id="c2"></div>
+  <div class="cols">
+    <canvas id="dir" role="img" aria-label="Draggable light direction above a floor"></canvas>
+    <canvas id="bars" role="img" aria-label="MIS weights for the chosen direction"></canvas>
+  </div>
+  <div class="reads" id="r2"></div>
+  <figcaption>Drag the arrow, or use the slider, to choose a direction. The bars are the MIS weights for that direction. “Light counted” is how much of its light ends up in the average: the light weight also carries the wrong division from problem 1. With a dim sky that can even go above 100%, both straight overhead and near the horizon.</figcaption>
+</figure>
+
+<h2>How to investigate</h2>
+<p>Both functions should return the same number for the same direction. A constant environment is a good test, because the answer is simply <code>albedo · L</code>.</p>
+<details><summary>If you repair only <code>pdf_incidence</code>, is a white sky (L = 1) correct?</summary><p>Yes, and that is the trap. At L = 1 the extra factor in <code>sample_irradiance</code> is also 1, so problem 1 is invisible. Test with a second brightness, such as 0.5.</p></details>
+<details><summary><code>pdf_incidence</code> only gets <code>wi</code>, in world space. What does it need to work out first?</summary><p>The θ that <code>sample_irradiance</code> would have used to produce that direction: the angle to the light's own up axis, not to the surface normal. <code>environment_emitting</code> already does this conversion for its lookup.</p></details>
+<p><strong>Read:</strong> PBRT 14.2.4 (sampling infinite area lights) and 13.10 (importance sampling and MIS).</p>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(2);
+const { V, f, clamp } = kit, PI = Math.PI, ALB = 0.5;
+/* The densities and weights, as in infinite_area.rs, tracer.rs and power_heuristic */
+const pTrue = sinT => 1 / (2 * PI * PI * sinT);            // how directions are really picked
+const pBsdf = cosN => cosN / PI;                           // Lambertian
+const heur = (a, b) => a * a / (a * a + b * b || 1);
+const weightsNow = (L, sinT, cosN) => ({ l: heur(L * pTrue(sinT), pBsdf(cosN)), b: heur(pBsdf(cosN), 1) });
+const weightsOk = (L, sinT, cosN) => ({ l: heur(pTrue(sinT), pBsdf(cosN)), b: heur(pBsdf(cosN), pTrue(sinT)) });
+/* Expected value of both techniques for a point with normal n, by integrating over directions.
+   light technique: p_true * f cos L w / (L p_true) ; bsdf technique: p_b * f cos L w / p_b */
+function expected(ny, sky, NT = 64, NP = 96) {
+  const nx = Math.sqrt(Math.max(0, 1 - ny * ny)); let now = 0, ok = 0;
+  for (let i = 0; i < NT; i++) {
+    const t = (i + .5) / NT * PI, s = Math.sin(t), c = Math.cos(t), L = sky(c), dw = s * (PI / NT) * (2 * PI / NP);
+    if (L <= 0) continue;
+    for (let j = 0; j < NP; j++) {
+      const cosN = nx * s * Math.cos((j + .5) / NP * 2 * PI) + ny * c; if (cosN <= 0) continue;
+      const w = weightsNow(L, s, cosN), fc = ALB / PI * cosN * dw;
+      now += fc * (w.l + L * w.b); ok += fc * L;
+    }
+  }
+  return [now, ok];
+}
+
+/* ---- figure 1 ---- */
+const fmt2 = v => f(v, 2);
+const top_ = kit.slider('#c1', { label: 'Overhead brightness', min: 0, max: 1, step: .01, value: 1, fmt: fmt2, on: upd });
+const rest = kit.slider('#c1', { label: 'Rest of the sky', min: 0, max: 1, step: .01, value: 1, fmt: fmt2, on: upd });
+const sky = c => c > 0.5 ? top_.value : rest.value;        // c = cos of the angle from straight up
+let lut = [];
+const N = 48, buildLut = () => { lut = Array.from({ length: N + 1 }, (_, i) => expected(i / N * 2 - 1, sky)); };
+buildLut();
+const pitch = 18 * PI / 180, fwd = [0, Math.sin(pitch), -Math.cos(pitch)], up = [0, Math.cos(pitch), Math.sin(pitch)], center = V.mul(fwd, 2.5);
+const shade = k => (px, py, w, h) => {
+  let sum = 0;
+  for (const [ox, oy] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) {
+    const x = ((px + ox) / w * 2 - 1) * .62 * w / h, y = (1 - (py + oy) / h * 2) * .62;
+    const d = V.norm(V.add(V.add(fwd, V.mul(up, y)), [x, 0, 0]));
+    const b = V.dot(d, center), disc = b * b - V.dot(center, center) + 1;
+    if (disc < 0) { sum += sky(d[1]); continue; }
+    const p = V.mul(d, b - Math.sqrt(disc)), ny = p[1] - center[1], u = clamp((ny + 1) / 2) * N, i = Math.min(N - 1, u | 0);
+    sum += kit.lerp(lut[i][k], lut[i + 1][k], u - i);
+  }
+  return [sum / 4, sum / 4, sum / 4];
+};
+const img1 = kit.image('#now', 300, 210, shade(0)), img2 = kit.image('#ok', 300, 210, shade(1));
+const rNow = kit.readout('#r1', 'Top of the sphere, now', 'got'), rOk = kit.readout('#r1', 'Top of the sphere, correct', 'want');
+function upd() { buildLut(); img1(); img2(); rNow(f(lut[N][0])); rOk(f(lut[N][1])); }
+upd();
+
+/* ---- figure 2: floor value against L ---- */
+const pts = Array.from({ length: 41 }, (_, i) => [i / 40, i ? expected(1, () => i / 40, 400, 4)[0] : 0]);
+kit.lineChart('#chart', () => ({ x: [0, 1], y: [0, .5], xLabel: 'Sky brightness L', yLabel: 'Floor brightness', xTicks: [0, .25, .5, .75, 1], yTicks: [0, .1, .2, .3, .4, .5],
+  xFmt: fmt2, yFmt: v => f(v, v * 10 % 1 ? 3 : 1), series: [{ name: 'Now', key: 'got', pts }, { name: 'Correct', key: 'want', f: x => ALB * x }] }));
+for (const [L, m] of [[1, '0.113'], [128 / 255, '0.045'], [32 / 255, '0.006']]) {
+  const e = expected(1, () => L, 800, 4);
+  kit.$('#tb').append(kit.el('tr', {}, ...[f(L), m, f(e[0]), f(e[1])].map(s => kit.el('td', {}, s))));
+}
+
+/* ---- figure 3: one direction ---- */
+const ang = kit.slider('#c2', { label: 'Angle from straight up', min: 1, max: 89, step: 1, value: 45, fmt: v => v + '°', on: upd2 });
+const L2 = kit.slider('#c2', { label: 'Sky brightness L', min: .05, max: 1, step: .01, value: 1, fmt: fmt2, on: upd2 });
+const geo = (w, h) => ({ ox: 24, oy: h - 34, R: Math.min(w - 60, h - 62) });
+const dir = kit.canvas('#dir', 250, (x, w, h, c) => {
+  const { ox, oy, R } = geo(w, h), t = ang.value * PI / 180, ex = ox + R * Math.sin(t), ey = oy - R * Math.cos(t);
+  x.strokeStyle = c.rule; x.lineWidth = 10; x.beginPath(); x.arc(ox, oy, R, -PI / 2, 0); x.stroke();
+  x.fillStyle = c.solid; x.fillRect(0, oy, w, 10);
+  kit.line(x, ox, oy, ox, oy - R + 8, c.ink2, 1.5, [6, 4]);
+  kit.arrow(x, ex, ey, ox + 5 * Math.sin(t), oy - 5 * Math.cos(t), c.light, 3);
+  kit.dot(x, ex, ey, 9, c.light, c.surface);
+  kit.text(x, 'straight up (surface normal)', ox + 8, 12, c.ink2, { size: 13 });
+  kit.text(x, 'floor', ox + R / 2, oy + 22, c.ink2, { align: 'center', size: 13 });
+  kit.text(x, `θ = ${ang.value}°`, Math.max(ox + R + 14, 0), oy - 16, c.ink);
+});
+kit.drag('#dir', (px, py) => { const cv = kit.$('#dir'), { ox, oy } = geo(cv.clientWidth, 250); ang.set(clamp(Math.round(Math.atan2(px - ox, oy - py) * 180 / PI), 1, 89)); });
+const cur = () => { const t = ang.value * PI / 180, s = Math.sin(t), c = Math.cos(t); return [weightsNow(L2.value, s, c), weightsOk(L2.value, s, c)]; };
+const bars = kit.canvas('#bars', 250, (x, w, h, c) => {
+  const x0 = 4, W = (w - 30) / 1.1, rows = cur();
+  rows.forEach((r, i) => {
+    const y = 52 + i * 88, col = [c.got, c.want][i]; let at = x0;
+    kit.text(x, `${['Now', 'Correct'][i]}: ${f(r.l, 2)} + ${f(r.b, 2)} = ${f(r.l + r.b, 2)}`, x0, y - 14, c.ink, { weight: 600 });
+    for (const [v, a] of [[r.l, 1], [r.b, .5]]) { const bw = v * W; if (bw > 2.5) { x.globalAlpha = a; x.fillStyle = col; x.fillRect(at, y, bw - 2, 22); x.globalAlpha = 1; } at += bw; }
+  });
+  kit.line(x, x0 + W, 26, x0 + W, 166, c.ink2, 1.5, [6, 4]);
+  kit.text(x, 'should reach 1', x0 + W, 12, c.ink2, { align: 'right', size: 13 });
+  x.fillStyle = c.ink2; x.fillRect(x0, 198, 14, 14); x.globalAlpha = .5; x.fillRect(x0, 222, 14, 14); x.globalAlpha = 1;
+  kit.text(x, 'strong: weight of the light sample', x0 + 22, 205, c.ink2, { size: 13 });
+  kit.text(x, 'pale: weight of the BSDF sample', x0 + 22, 229, c.ink2, { size: 13 });
+});
+const q = [['Light sampler really used', null], ['sample_irradiance reports', 'got'], ['pdf_incidence reports', 'got'], ['Light counted, now', 'got'], ['Light counted, correct', 'want']].map(a => kit.readout('#r2', ...a));
+function upd2() {
+  dir(); bars(); const p = pTrue(Math.sin(ang.value * PI / 180)), [n] = cur();
+  q[0](f(p)); q[1](f(p * L2.value)); q[2]('1.000'); q[3](Math.round(100 * (n.l / L2.value + n.b)) + '%'); q[4]('100%');
+}
+upd2();
+</script>
+</body>
+</html>

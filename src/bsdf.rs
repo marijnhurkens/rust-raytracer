@@ -1,8 +1,8 @@
 use bitflags::bitflags;
 use nalgebra::{Point2, Vector3};
 use num_traits::Float;
-use rand::prelude::{IteratorRandom, SliceRandom};
 use rand::Rng;
+use rand::prelude::{IteratorRandom, SliceRandom};
 
 use crate::bsdf::helpers::{abs_cos_theta, get_cosine_weighted_in_hemisphere, same_hemisphere};
 use crate::bsdf::lambertian::Lambertian;

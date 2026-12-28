@@ -4,7 +4,7 @@ use super::helpers::microfacet_distribution::{
 };
 use crate::bsdf::helpers::{abs_cos_theta, cos_theta, same_hemisphere};
 use crate::bsdf::microfacet_reflection::MicrofacetReflection;
-use crate::bsdf::{BXDFtrait, BXDFTYPES};
+use crate::bsdf::{BXDFTYPES, BXDFtrait};
 use crate::helpers::{face_forward, refract, vector_reflect};
 use crate::renderer::debug_write_pixel_f64_on_bounce;
 use nalgebra::{Point2, Vector3};

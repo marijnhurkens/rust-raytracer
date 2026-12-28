@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wrong lobe is sampled when some are filtered out</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .group { display: grid; gap: 5px; font-size: 15px; }
+  .listname { font-size: 15px; font-weight: 600; margin: 20px 0 8px; }
+  .slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr)); gap: 10px; }
+  .slot { background: var(--sunken); border-radius: 8px; padding: 10px 12px; font-size: 14px; line-height: 1.4; min-height: 112px; }
+  .slot.out > * { opacity: .5; }
+  .slot b { display: block; font-size: 15px; overflow-wrap: anywhere; }
+  .slot .no { color: var(--ink-2); }
+  .slot.picked.out > * { opacity: 1; }
+  .slot .mark { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-top: 5px; opacity: 1; }
+  .cells { display: flex; flex-wrap: wrap; gap: 10px; }
+  .cell { background: var(--sunken); border-radius: 8px; padding: 8px 12px; font-size: 14px; }
+  .cell.on { outline: 2px solid var(--ink); }
+  #story { min-height: 5em; margin: 18px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>The wrong lobe is sampled when some are filtered out</h1>
+  <p class="lede">Ask a <code>GlassMaterial</code> for a reflection and you get a ray that goes through the glass instead. In a render, lights behind the glass are added when the code meant to look for lights reflected in it. Your OBJ scenes don’t show this today, because their lobes happen to be in a safe order.</p>
+  <p class="where"><code>src/bsdf.rs:118-127</code>, <code>Bsdf::sample_f</code>, and the comparison at <code>:143</code>. Cause confirmed: measured, and changing only this cause gave the expected value.</p>
+
+  <figure class="fig">
+    <div class="controls">
+      <div class="group"><span>Lobes, in the order they were added</span><div id="mat"></div></div>
+      <div class="group"><span>Requested type</span><div id="req"></div></div>
+    </div>
+    <div class="controls" id="u"></div>
+    <p class="listname">1. All lobes: <code>self.bxdfs</code></p>
+    <div class="slots" id="slots"></div>
+    <p class="listname">2. Slot numbers that passed the filter: <code>bxdfs_matching</code></p>
+    <div class="cells" id="cells"></div>
+    <p id="story" aria-live="polite"></p>
+    <p class="listname">3. Where the sampled ray can go</p>
+    <canvas id="dirs"></canvas>
+    <figcaption>The filter uses <code>intersects</code>, as the code does now. Directions are drawn in 2D with an index of refraction of 1.5. A single ray means one exact direction, and a filled shape shows where random directions are likely.</figcaption>
+  </figure>
+
+  <h2>A position in one list, used in another</h2>
+  <p>A material is a list of <em>lobes</em>: separate ways to scatter light, such as reflection and transmission. The caller can ask for only some types. <code>sample_f</code> then picks one matching lobe at random, in three steps.</p>
+  <p><strong>Filter.</strong> It collects the slot numbers of the lobes that match. For glass and <code>REFLECTION</code> this list is <code>[1]</code>.</p>
+  <p><strong>Choose.</strong> It turns a random number into a position in that short list (<code>src/bsdf.rs:118</code>):</p>
+<pre><code>let chosen_index = ((sample_u.x * matching_bxdf_count as f64).floor() as usize)
+    .min(matching_bxdf_count - 1);</code></pre>
+  <p><strong>Look up.</strong> It uses that position as a slot number in the full list (<code>src/bsdf.rs:127</code>):</p>
+<pre><code>let bxdf = <mark>self.bxdfs[chosen_index]</mark>.as_ref().unwrap();</code></pre>
+  <p>Position 0 of the short list means slot 1. The code opens slot 0. The two only agree if the filter removed nothing before the chosen lobe.</p>
+
+  <h2>What it looks like</h2>
+  <p>Below, a glass ball is asked for one type of light only. Try both types, then swap the lobe order.</p>
+  <figure class="fig">
+    <div class="controls">
+      <div class="group"><span>Ask the glass for</span><div id="ask"></div></div>
+      <div class="group"><span>Lobe order</span><div id="order"></div></div>
+    </div>
+    <div class="cols">
+      <div><p class="pane-title"><i class="key got"></i>Now</p><canvas id="got"></canvas></div>
+      <div><p class="pane-title"><i class="key want"></i>Correct</p><canvas id="want"></canvas></div>
+    </div>
+    <div class="reads" id="ballReads"></div>
+    <figcaption>Each pixel runs the same filter, index and lookup, then applies the lobe’s Fresnel weight, the share of light that reflects or passes at that angle. Simplified: after one scatter the ray goes straight to the background and never leaves the ball on the other side. The real renderer never asks for transmission alone. That option is only there to compare.</figcaption>
+  </figure>
+
+  <h2>The same mix-up in the pdf</h2>
+  <p>The pdf says how likely a direction was. If several lobes could have produced it, their pdfs are averaged. The chosen lobe already gave its own, so the loop adds only the others (<code>src/bsdf.rs:143</code>):</p>
+<pre><code>if <mark>i != chosen_index</mark> &amp;&amp; bxdf_loop.get_type_flags().intersects(bxdf_types_flags)</code></pre>
+  <p>Here <code>i</code> is a slot number and <code>chosen_index</code> is a position in the short list. With a wrong index, one lobe can be added that shouldn’t be, or left out. The table lists what happens for the settings in the first figure.</p>
+  <div class="scroll"><table id="pdf"><thead><tr><th></th><th>Opened slot</th><th>Other slots added to the pdf</th></tr></thead><tbody></tbody></table></div>
+
+  <h2>Who triggers it today?</h2>
+  <p>Three calls matter: <code>trace</code> asks for <code>ALL</code>, <code>estimate_direct</code> asks for everything except specular, and the material decides the order.</p>
+  <ul>
+    <li><strong><code>UberMaterial</code></strong> (every OBJ material) adds its transmission lobe last. If that one is filtered out, the slots before it don’t move.</li>
+    <li><strong><code>GlassMaterial</code></strong> adds transmission first. The direct light request drops it and keeps the reflection lobe, so position 0 opens the transmission lobe.</li>
+  </ul>
+  <p>The reflection lobe shouldn’t have passed that request at all. That is <a href="03-double-counted-mirrors.html">bug 3</a>. Together they make <code>estimate_direct</code> add light seen <em>through</em> the glass, which <code>trace</code> then adds again. This last part is from reading the code.</p>
+  <p><strong>Your working copy differs right now.</strong> With your uncommitted changes, <code>SpecularReflection::sample_f</code> reports a pdf of 0, so a correctly chosen mirror lobe would give no light at all. The pictures here use a pdf of 1 for the chosen specular lobe. <a href="03-double-counted-mirrors.html">Bug 3</a> explains this.</p>
+  <p><strong>Read:</strong> PBRT 14.1 for how <code>BSDF::Sample_f</code> chooses a component.</p>
+
+  <h2>How to investigate</h2>
+  <p>You don’t need a render. Build a BSDF with two lobes, ask for the type of the second one, and look at <code>sampled_flags</code> in the result. It should contain the type you asked for.</p>
+  <p><code>bxdfs_matching</code> already holds the index you need. The comparison at line 143 uses the same variable.</p>
+  <details><summary>Why does the code never crash on this?</summary><p>The short list is never longer than the number of filled slots, and slots are filled from the front. So the wrong slot always exists. You get a valid lobe, only not the one you asked for.</p></details>
+  <details><summary>If bug 3 is fixed first, is this one gone?</summary><p>No. With the strict check, the direct light request finds nothing in <code>GlassMaterial</code>, so that case disappears. But a material with a mirror lobe <em>before</em> a diffuse lobe would now have the mirror filtered out, and the diffuse request would open the mirror. In the first figure, choose “Mirror, diffuse, rough” and request <code>DIFFUSE</code> to see that shift.</p></details>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(13);
+const { V, f, $, el } = kit;
+/* flags as in bsdf.rs:281-288 */
+const R = 1, REFR = 2, D = 4, S = 8, T = 16, G = 32, ALL = R | REFR | D | S | G, DIRECT = ALL & ~S;
+const FN = [[R, 'REFLECTION'], [T, 'TRANSMISSION'], [D, 'DIFFUSE'], [S, 'SPECULAR'], [G, 'GLOSSY']];
+const LOBE = { specR: ['SpecularReflection', R | S], specT: ['SpecularTransmission', T | S], lam: ['Lambertian', R | D], micR: ['MicrofacetReflection', R | G] };
+const MATS = [['glass', 'GlassMaterial', ['specT', 'specR']], ['uber', 'Smooth UberMaterial', ['lam', 'specR', 'specT']], ['mix', 'Mirror, diffuse, rough', ['specR', 'lam', 'micR']]];
+/* Bsdf::sample_f: filter, choose, look up. `fixed` uses the slot number stored in the filtered list. */
+function pick(lobes, req, u, fixed) {
+  const matching = lobes.flatMap((l, i) => LOBE[l][1] & req ? [i] : []), n = matching.length;
+  if (!n) return { matching, slot: -1, pos: -1, others: [] };
+  const pos = Math.min(Math.floor(u * n), n - 1), slot = fixed ? matching[pos] : pos;
+  const skip = LOBE[lobes[slot]][1] & S && n <= 1; // bsdf.rs:140, loop doesn't run
+  return { matching, pos, slot, others: skip ? [] : matching.filter(i => i !== slot) };
+}
+let mat = 'glass', req = R;
+kit.choice('#mat', { label: 'Material', options: MATS.map(m => [m[0], m[1]]), value: mat, on: v => { mat = v; show(); } });
+kit.choice('#req', { label: 'Requested type', options: [[R, 'REFLECTION'], [D, 'DIFFUSE'], [DIRECT, 'Direct light'], [ALL, 'ALL']], value: req, on: v => { req = v; show(); } });
+const su = kit.slider('#u', { label: 'Random number sample_u.x', min: 0, max: 0.99, step: 0.01, value: 0.3, fmt: v => f(v, 2), on: () => show() });
+const lobes = () => MATS.find(m => m[0] === mat)[2];
+
+const IOR = 1.5, A = 42 * Math.PI / 180;
+const dirs = kit.canvas('#dirs', 300, (c, w, h, k) => {
+  const ls = lobes(), a = pick(ls, req, su.value, false), b = pick(ls, req, su.value, true), cx = w / 2, cy = 158, len = Math.min(125, w * 0.3);
+  const glass = ls.includes('specT');
+  c.fillStyle = k.sunken; c.fillRect(0, cy, w, h - cy); kit.line(c, 0, cy, w, cy, k.ink2, 1.5);
+  kit.text(c, 'Air', 8, cy - 14, k.ink2); kit.text(c, glass ? 'Inside the material' : 'Surface', 8, cy + 16, k.ink2);
+  kit.line(c, cx, cy, cx, cy - len, k.ink2, 1, [4, 5]);
+  kit.arrow(c, cx - Math.sin(A) * len, cy - Math.cos(A) * len, cx, cy, k.ink, 2); kit.text(c, 'Path arrives', cx - Math.sin(A) * len - 4, cy - Math.cos(A) * len - 14, k.ink, { align: 'center' });
+  const same = a.slot === b.slot;
+  const draw = (slot, col, label, below) => {
+    if (slot < 0) return;
+    const l = ls[slot], t = Math.asin(Math.sin(A) / IOR); let tx, ty;
+    if (l === 'specR' || l === 'specT') { const x = l === 'specR' ? Math.sin(A) : Math.sin(t), y = l === 'specR' ? -Math.cos(A) : Math.cos(t); kit.arrow(c, cx, cy, cx + x * len, cy + y * len, col, 4); tx = cx + x * len + 10; ty = cy + y * len - (l === 'specR' ? 8 : 2); }
+    else { // polar plot: diffuse = cos(theta); rough reflection = a narrow lobe around the mirror direction (sketch)
+      c.save(); c.beginPath(); for (let i = 0; i <= 90; i++) { const th = -Math.PI / 2 + Math.PI * i / 90, r = len * (l === 'lam' ? Math.cos(th) : Math.max(0, Math.cos(th - A)) ** 40 * 1.0); c.lineTo(cx + Math.sin(th) * r, cy - Math.cos(th) * r); } c.closePath(); c.globalAlpha = .28; c.fillStyle = col; c.fill(); c.globalAlpha = 1; c.strokeStyle = col; c.stroke(); c.restore();
+      if (l === 'lam') { tx = cx + 14; ty = cy - len - 10; } else { tx = cx + Math.sin(A) * len + 10; ty = cy - Math.cos(A) * len - 8; } }
+    kit.text(c, label, tx, ty + (below || 0), k.ink, { weight: 600, halo: k.surface });
+  };
+  if (a.slot < 0) { kit.text(c, 'No lobe matches, nothing is sampled', cx, cy + 60, k.ink, { align: 'center', weight: 600 }); return; }
+  draw(b.slot, k.want, same ? 'Correct and now' : 'Correct');
+  if (!same) draw(a.slot, k.got, 'Now');
+  if (same) draw(a.slot, k.want, 'Correct and now');
+});
+function show() {
+  const ls = lobes(), a = pick(ls, req, su.value, false), b = pick(ls, req, su.value, true), n = a.matching.length;
+  $('#slots').replaceChildren(...ls.map((l, i) => {
+    const ok = a.matching.includes(i), box = el('div', { className: 'slot' + (ok ? '' : ' out') + (i === a.slot ? ' picked' : '') }, el('span', { className: 'no' }, `Slot ${i}`), el('b', {}, LOBE[l][0]), el('span', {}, ok ? 'Matches the request' : 'Filtered out'));
+    if (i === b.slot) box.append(el('span', { className: 'mark' }, el('i', { className: 'key want' }), 'Meant'));
+    if (i === a.slot) box.append(el('span', { className: 'mark' }, el('i', { className: 'key got' }), 'Opened now'));
+    return box;
+  }));
+  $('#cells').replaceChildren(...(n ? a.matching.map((s, p) => el('div', { className: 'cell' + (p === a.pos ? ' on' : '') }, `Position ${p} holds slot `, el('strong', {}, String(s)))) : [el('div', { className: 'cell' }, 'Empty')]));
+  $('#story').textContent = !n ? 'No lobe matches, so sample_f returns a pdf of 0. Nothing can go wrong here.' :
+    `chosen_index = floor(${f(su.value, 2)} × ${n}) = ${a.pos}. Position ${a.pos} of the short list holds slot ${b.slot}, ${LOBE[ls[b.slot]][0]}. The code opens slot ${a.slot}, ${LOBE[ls[a.slot]][0]}. ` + (a.slot === b.slot ? 'Same slot, so this case is fine.' : (LOBE[ls[a.slot]][1] & req ? 'Wrong lobe.' : 'Wrong lobe, and not even a type that was asked for.'));
+  const row = (t, key, p) => el('tr', {}, el('td', {}, el('i', { className: 'key ' + key }), ' ' + t), el('td', {}, p.slot < 0 ? 'none' : `${p.slot}, ${LOBE[ls[p.slot]][0]}`), el('td', {}, p.others.length ? p.others.map(i => `${i}, ${LOBE[ls[i]][0]}`).join('; ') : 'none'));
+  $('#pdf tbody').replaceChildren(row('Now', 'got', a), row('Correct', 'want', b));
+  dirs();
+}
+show();
+
+/* ---------- glass ball: one scatter, then the background ---------- */
+let ask = R, order = ['specT', 'specR'];
+function fresnel(c, ei = 1, et = IOR) { // FresnelDielectric::evaluate
+  c = kit.clamp(c, -1, 1); if (c <= 0) { [ei, et] = [et, ei]; c = -c; }
+  const st = ei / et * Math.sqrt(Math.max(0, 1 - c * c)); if (st >= 1) return 1; const ct = Math.sqrt(1 - st * st);
+  const p = (et * c - ei * ct) / (et * c + ei * ct), q = (ei * c - et * ct) / (ei * c + et * ct); return (p * p + q * q) / 2;
+}
+const CAM = [0, 0.5, 4.4];
+function env(o, d) {
+  const lamp = V.norm([-0.55, 0.62, 0.55]); if (V.dot(d, lamp) > 0.965) return [9, 8, 6.2];            // lamp in front of the ball, behind the camera
+  if (d[1] < 0) { const t = (-1 - o[1]) / d[1], x = o[0] + t * d[0], z = o[2] + t * d[2], fog = Math.exp(-t * 0.06), a = (Math.floor(x) + Math.floor(z)) & 1 ? 0.55 : 0.1; return [a, a * 0.9, a * 0.75].map((v, i) => kit.lerp([0.5, 0.62, 0.75][i], v, fog)); }
+  const t = Math.min(1, d[1] * 1.6); return [kit.lerp(0.5, 0.1, t), kit.lerp(0.62, 0.25, t), kit.lerp(0.75, 0.55, t)];
+}
+function ball(o, d, fixed) {
+  const b = V.dot(o, d), q = b * b - V.dot(o, o) + 1; if (q < 0) return env(o, d);
+  const p = V.add(o, V.mul(d, -b - Math.sqrt(q))), n = V.norm(p), wo = V.mul(d, -1), c = V.dot(n, wo), l = order[pick(order, ask, 0.3, fixed).slot];
+  const F = fresnel(c); // for transmission the code evaluates it on the inside, which gives the same number
+  if (l === 'specR') return V.mul(env(p, V.sub(V.mul(n, 2 * c), wo)), F);
+  const e = 1 / IOR, ct = Math.sqrt(1 - e * e * (1 - c * c)); return V.mul(env(p, V.add(V.mul(wo, -e), V.mul(n, e * c - ct))), 1 - F);
+}
+const W = 320, H = 240, shade = fixed => (x, y) => { let s = [0, 0, 0]; for (const [a, b] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) s = V.add(s, ball(CAM, V.norm([((x + a) / W - .5) * .82, (.5 - (y + b) / H) * .82 * H / W - 0.1, -1]), fixed).map(v => Math.min(v, 1))); return V.mul(s, .25); };
+const got = kit.image('#got', W, H, shade(false)), want = kit.image('#want', W, H, shade(true));
+kit.choice('#ask', { label: 'Ask the glass for', options: [[R, 'Reflection'], [T, 'Transmission']], value: ask, on: v => { ask = v; balls(); } });
+kit.choice('#order', { label: 'Lobe order', options: [['tr', 'Transmission first (GlassMaterial)'], ['rt', 'Reflection first']], value: 'tr', on: v => { order = v === 'tr' ? ['specT', 'specR'] : ['specR', 'specT']; balls(); } });
+const bG = kit.readout('#ballReads', 'Lobe sampled now', 'got'), bW = kit.readout('#ballReads', 'Lobe that was asked for', 'want');
+function balls() { got(); want(); const n = x => x === 'specR' ? 'Reflection' : 'Transmission'; bG(n(order[pick(order, ask, .3, false).slot])); bW(n(order[pick(order, ask, .3, true).slot])); }
+balls();
+</script>
+</body>
+</html>

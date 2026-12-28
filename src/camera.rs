@@ -7,9 +7,9 @@ use nalgebra::{
     Rotation3, Scale3, SimdValue, Similarity3, Translation3, UnitQuaternion, Vector3,
 };
 
+use crate::Film;
 use crate::helpers::Bounds;
 use crate::renderer::Ray;
-use crate::Film;
 
 #[derive(Clone)]
 pub struct Camera {
@@ -169,9 +169,9 @@ mod tests {
     use std::sync::{Arc, RwLock};
 
     use approx::{assert_relative_eq, relative_eq};
-    use nalgebra::{point, Perspective3, Point2, Point3, Vector2, Vector3};
+    use nalgebra::{Perspective3, Point2, Point3, Vector2, Vector3, point};
 
-    use crate::camera::{perspective, CameraSample};
+    use crate::camera::{CameraSample, perspective};
     use crate::{Bounds, Camera, Film, FilterMethod};
 
     #[test]

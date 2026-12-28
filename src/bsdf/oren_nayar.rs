@@ -4,7 +4,7 @@ use std::f64::consts::FRAC_1_PI;
 use crate::bsdf::helpers::{
     abs_cos_theta, cos_phi, get_cosine_weighted_in_hemisphere, same_hemisphere, sin_phi, sin_theta,
 };
-use crate::bsdf::{BXDFtrait, BXDFTYPES};
+use crate::bsdf::{BXDFTYPES, BXDFtrait};
 
 #[derive(Debug, Clone, Copy)]
 pub struct OrenNayar {

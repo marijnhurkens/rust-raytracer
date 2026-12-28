@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bug 8: Skewed area lights are hit in the wrong place</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+.mk { display: inline-block; width: 14px; height: 14px; flex: none; }
+.mk svg { display: block; }
+</style>
+</head>
+<body>
+<main>
+<h1>Skewed area lights are hit in the wrong place</h1>
+<p class="lede">An area light is given by a corner and two sides. When the sides aren't perpendicular, the light the camera sees has a different shape from the light that is sampled. In <code>buddha</code>, half of the light samples on the first light are thrown away, so the scene gets about half the light it should from it.</p>
+<p class="where"><code>src/objects/rectangle.rs:78</code>, <code>test_intersect</code>. Confidence: measured.</p>
+
+<figure class="fig">
+  <div class="controls" id="c1"></div>
+  <div class="legend">
+    <span><i class="key want"></i>The light as sampled (correct shape)</span>
+    <span><i class="key got"></i>Where <code>test_intersect</code> reports a hit now</span>
+    <span><i class="mk"><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="4" fill="currentColor"/></svg></i>Sample accepted</span>
+    <span><i class="mk"><svg viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.8"/></svg></i>Sample rejected</span>
+  </div>
+  <canvas id="shape" aria-label="Parallelogram light with sample points; drag the ends of the two sides"></canvas>
+  <div class="reads" id="r1"></div>
+  <figcaption>Drag the end of side a or side b. You look straight at the plane of the light. The 300 points come from the formula in <code>sample_point</code>, and each one goes through the test in <code>test_intersect</code>. When both sides are perpendicular the two shapes match. With very skewed sides the orange area can run off the picture.</figcaption>
+</figure>
+
+<h2>What the render looks like</h2>
+<figure class="fig">
+  <div class="controls" id="c3"></div>
+  <div class="cols">
+    <div><p class="pane-title"><i class="key got"></i>What the code does now</p><canvas id="imgGot" aria-label="Light and floor, current code"></canvas></div>
+    <div><p class="pane-title"><i class="key want"></i>Correct</p><canvas id="imgWant" aria-label="Light and floor, correct"></canvas></div>
+  </div>
+  <div class="reads" id="r3"></div>
+  <figcaption>The first light of <code>scene/buddha/scene.yaml</code> above an empty grey floor (albedo 0.5), without the buddha and the other lights. Each pixel is the average the renderer would converge to, with direct light only, shown 2.5 times brighter. The camera isn't the one from the scene. In the current version the light's outline can change with the camera angle, because the BVH's bounding box fits the real shape and cuts off part of the extra area.</figcaption>
+</figure>
+
+<h2>Why: two projections that don't know about each other</h2>
+<p>Every point on the light can be written as <code>p = corner + u · side_a + v · side_b</code>, with u and v between 0 and 1. That is how <code>sample_point</code> makes its points:</p>
+<pre><code>let point = self.position + (self.side_a * sample[0]) + (self.side_b * sample[1]);</code></pre>
+<p><code>test_intersect</code> has to do the reverse: given a point, find u and v. It projects the point onto each side separately:</p>
+<pre><code>let a = <mark>p0p.dot(&amp;self.side_a) / self.side_a.dot(&amp;self.side_a)</mark>;
+let b = <mark>p0p.dot(&amp;self.side_b) / self.side_b.dot(&amp;self.side_b)</mark>;
+
+if !(0.0..=1.0).contains(&amp;a) || !(0.0..=1.0).contains(&amp;b) {
+    return None;
+}</code></pre>
+<p>Put the first formula into the second and you get</p>
+<pre><code>a = u + v · (side_a · side_b) / |side_a|²
+b = v + u · (side_a · side_b) / |side_b|²</code></pre>
+<p>The extra term is only zero when <code>side_a · side_b = 0</code>, so when the sides are perpendicular. Otherwise, moving along side b also changes <code>a</code>. For the buddha light the dot product is -9 and both squared lengths are 18, which gives <code>a = u - v/2</code> and <code>b = v - u/2</code>.</p>
+
+<figure class="fig">
+  <div class="controls" id="c2"></div>
+  <div class="legend"><span><i class="key got"></i>Now: straight down onto each side</span><span><i class="key want"></i>Correct: parallel to the other side</span></div>
+  <canvas id="proj" aria-label="One point projected onto both sides in two ways; drag the point"></canvas>
+  <div class="scroll"><table id="coords"><thead><tr><th></th><th>Along side a</th><th>Along side b</th><th>Hit?</th></tr></thead><tbody></tbody></table></div>
+  <figcaption>Drag the point. It uses the shape you chose in the first figure. The orange lines meet a side at a right angle, the blue lines run parallel to the other side. A hit needs both numbers between 0 and 1. Find a point inside the light that the code rejects.</figcaption>
+</figure>
+
+<h2>Why the rest of the renderer notices</h2>
+<p><code>Rectangle::pdf</code> calls <code>test_intersect</code> to find the light in a given direction. If that says "no hit", the <b>pdf</b> (how likely the direction was to be sampled) is 0:</p>
+<pre><code>let intersect_object = self.test_intersect(ray);
+
+if intersect_object.is_none() {
+    <mark>return 0.0;</mark>
+}</code></pre>
+<p>So <code>sample_point</code> picks a perfectly good point on the light, and <code>AreaLight::sample_irradiance</code> then drops it. The samples that remain aren't scaled up to make up for this, because <code>area()</code> is the full area of the parallelogram. The light is simply lost.</p>
+<p>The opposite error happens outside the light. Rays that miss the real shape can still hit the extra orange area from the first figure and see the light there. For a diffuse floor this adds almost nothing, because MIS (the weighting between light and BSDF sampling) gives those rays a small weight. The camera and mirrors do see that extra area at full brightness, except for the part the BVH's bounding box cuts off.</p>
+<p>PBRT has no parallelogram shape, it uses two triangles. Its triangle test (3.6) and its light sampling both use barycentric coordinates, so they always agree about the shape. See 14.2.2 for how a shape's sampling and its pdf have to match.</p>
+
+<h2>How to investigate</h2>
+<p><b>Hint:</b> write the hit point as <code>p = a·side_a + b·side_b</code> and take the dot product with both sides. You get two equations with two unknowns. Or decide that only rectangles are allowed, and check that when the scene loads.</p>
+<p>A useful test: sample many points with <code>sample_point</code>, shoot a ray at each one, and count the hits. It should be all of them, for any two sides that aren't parallel.</p>
+<details><summary>Question: why is it exactly 50% for the buddha light?</summary>
+  <p>A sample is accepted when <code>u - v/2</code> and <code>v - u/2</code> are both between 0 and 1. For u and v between 0 and 1 only the lower limits matter: <code>u ≥ v/2</code> and <code>v ≥ u/2</code>. Each one cuts a triangle with area 1/4 off the unit square of samples, so 1/2 is left.</p>
+</details>
+<details><summary>Question: the area the code accepts is larger than the light. Why doesn't that make the scene too bright?</summary>
+  <p>The light samples only cover the real light, so they never land in the extra area. BSDF samples can, but they are rare for a small, far-away light, and their MIS weight is low. The loss is much larger than the gain. A perfect mirror is different: it sees the wrong shape directly, just like the camera.</p>
+</details>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(8);
+const { V, f: fmt } = kit;
+/* All figures use these two tests on a vector q from the light's corner to a point in its plane. */
+const codeAB = (q, a, b) => [V.dot(q, a) / V.dot(a, a), V.dot(q, b) / V.dot(b, b)];          // rectangle.rs:78-79
+const trueUV = (q, a, b) => {                                                                    // q = u a + v b
+  const n = V.cross(a, b), nn = V.dot(n, n); return [V.dot(V.cross(q, b), n) / nn, V.dot(V.cross(a, q), n) / nn];
+};
+const inside = ([a, b]) => a >= 0 && a <= 1 && b >= 0 && b <= 1;
+
+/* ---- shape shared by figures 1 and 3, in the plane of the light ---- */
+const PRE = {
+  buddha: [[3, 3, 0], [0, -3, 3]], rect: [[4.2, 0, 0], [0, 3, 0]], mild: [[4.2, 0, 0], [1, 3, 0]],
+};
+const plane = (a, b) => { // 3D sides -> 2D, side a along x; angles and lengths are kept
+  const la = V.len(a), x = V.dot(a, b) / la; return [[la, 0, 0], [x, Math.sqrt(Math.max(0, V.dot(b, b) - x * x)), 0]];
+};
+let [A, B] = plane(...PRE.buddha), P = null;
+const preset = kit.choice('#c1', { label: 'Shape', options: [['buddha', 'Buddha light'], ['mild', 'Slightly skewed'], ['rect', 'Rectangle']], value: 'buddha', on: k => { [A, B] = plane(...PRE[k]); P = null; changed(); } });
+const rnd = kit.rng(7), SAMPLES = Array.from({ length: 300 }, () => [rnd(), rnd()]);
+
+const extent = 6.2; // half the world width shown
+const view = w => { const u = Math.min(w / (2 * extent), 62); return { u, h: Math.round(9.2 * u) + 20 }; };
+const map = (w, a, b) => { const { u, h } = view(w); // corner stays put so dragging feels stable
+  const ox = w / 2 - 1.0 * u, oy = h - 1.45 * u - 6; return { u, ox, oy, to: q => [ox + q[0] * u, oy - q[1] * u], from: (x, y) => [(x - ox) / u, (oy - y) / u, 0] }; };
+const poly = (ctx, pts, fill, stroke, dash = []) => {
+  ctx.save(); ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath();
+  if (fill) { ctx.globalAlpha = .14; ctx.fillStyle = fill; ctx.fill(); ctx.globalAlpha = 1; } ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.setLineDash(dash); ctx.stroke(); ctx.restore();
+};
+/* corners of the region 0<=a<=1, 0<=b<=1 with the code's a and b */
+const hitCorners = (a, b) => {
+  const k = V.dot(a, b), aa = V.dot(a, a), bb = V.dot(b, b), det = 1 - k * k / (aa * bb);
+  return [[0, 0], [1, 0], [1, 1], [0, 1]].map(([s, t]) => V.add(V.mul(a, (s - t * k / aa) / det), V.mul(b, (t - s * k / bb) / det)));
+};
+const label = (ctx, s, x, y, c) => kit.text(ctx, s, x, y, c.ink, { size: 14, weight: 600, halo: c.surface, align: 'center' });
+const sides = (ctx, m, c) => {
+  const o = m.to([0, 0, 0]), a = m.to(A), b = m.to(B);
+  kit.arrow(ctx, ...o, ...a, c.ink, 2.5); kit.arrow(ctx, ...o, ...b, c.ink, 2.5); return { o, a, b };
+};
+const past = (o, p, d) => { const l = Math.hypot(p[0] - o[0], p[1] - o[1]); return [p[0] + (p[0] - o[0]) / l * d, p[1] + (p[1] - o[1]) / l * d]; };
+
+const drawShape = kit.canvas('#shape', w => view(w).h, (ctx, w, h, c) => {
+  const m = map(w), r = m.u < 40 ? 1.9 : 3;
+  poly(ctx, [[0, 0, 0], A, V.add(A, B), B].map(m.to), c.want, c.want);
+  poly(ctx, hitCorners(A, B).map(m.to), c.got, c.got);
+  for (const [u, v] of SAMPLES) {
+    const q = V.add(V.mul(A, u), V.mul(B, v)), [x, y] = m.to(q);
+    if (inside(codeAB(q, A, B))) kit.dot(ctx, x, y, r * .85, c.ink); else { kit.line(ctx, x - r, y - r, x + r, y + r, c.ink2, 1.3); kit.line(ctx, x + r, y - r, x - r, y + r, c.ink2, 1.3); }
+  }
+  const { o, a, b } = sides(ctx, m, c);
+  kit.dot(ctx, ...a, 8, c.ink, c.surface); kit.dot(ctx, ...b, 8, c.ink, c.surface);
+  label(ctx, 'a', ...past(o, a, 20), c); label(ctx, 'b', ...past(o, b, 20), c);
+});
+let grab = null;
+kit.drag('#shape', (x, y, phase) => {
+  const m = map(kit.$('#shape').clientWidth), a = m.to(A), b = m.to(B);
+  if (phase === 'down') { const da = Math.hypot(x - a[0], y - a[1]), db = Math.hypot(x - b[0], y - b[1]); grab = Math.min(da, db) > 44 ? null : da < db ? 'a' : 'b'; }
+  if (!grab) return;
+  const q = m.from(x, y); q[0] = kit.clamp(q[0], -4.6, 5.6); q[1] = kit.clamp(q[1], -1.2, 6);
+  const na = grab === 'a' ? q : A, nb = grab === 'b' ? q : B, sin = Math.abs(V.cross(na, nb)[2]) / (V.len(na) * V.len(nb) || 1);
+  if (V.len(q) < 1 || sin < .3) return; // keep it away from a flat shape
+  [A, B] = [na, nb]; P = null; changed();
+});
+const r1a = kit.readout('#r1', 'Samples accepted now', 'got'), r1b = kit.readout('#r1', 'Samples that should be accepted', 'want'), r1c = kit.readout('#r1', 'Hit area now, compared to the light', 'got'), r1d = kit.readout('#r1', 'Angle between the sides', null);
+const accepted = (a, b, n = 400) => { let k = 0; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (inside(codeAB(V.add(V.mul(a, (i + .5) / n), V.mul(b, (j + .5) / n)), a, b))) k++; return k / n / n; };
+
+/* ---- figure 3: one point ---- */
+const inA = kit.slider('#c2', { label: 'Point, along side a (u)', min: -.3, max: 1.3, step: .01, value: .25, fmt: v => fmt(v, 2), on: () => { drawProj(); coords(); } });
+const inB = kit.slider('#c2', { label: 'Point, along side b (v)', min: -.3, max: 1.3, step: .01, value: .75, fmt: v => fmt(v, 2), on: () => { drawProj(); coords(); } });
+const point = () => V.add(V.mul(A, inA.value), V.mul(B, inB.value));
+const drawProj = kit.canvas('#proj', w => view(w).h, (ctx, w, h, c) => {
+  const m = map(w), q = point(), p = m.to(q), [ca, cb] = codeAB(q, A, B), [u, v] = trueUV(q, A, B);
+  poly(ctx, [[0, 0, 0], A, V.add(A, B), B].map(m.to), c.want, c.rule);
+  for (const s of [A, B]) kit.line(ctx, ...m.to(V.mul(s, -.6)), ...m.to(V.mul(s, 1.6)), c.rule, 1, [6, 4]);
+  const { o, a, b } = sides(ctx, m, c);
+  for (const [s, t] of [[A, u], [B, v]]) { const e = m.to(V.mul(s, t)); kit.line(ctx, ...p, ...e, c.want, 2); kit.dot(ctx, ...e, 5.5, c.want, c.surface); }
+  for (const [s, t] of [[A, ca], [B, cb]]) { const e = m.to(V.mul(s, t)); kit.line(ctx, ...p, ...e, c.got, 2); kit.dot(ctx, ...e, 5.5, c.got, c.surface); }
+  kit.dot(ctx, ...p, 8, c.ink, c.surface);
+  label(ctx, 'a', a[0], a[1] + 20, c); label(ctx, 'b', b[0] - 18, b[1] - 6, c);
+});
+kit.drag('#proj', (x, y) => { const [u, v] = trueUV(map(kit.$('#proj').clientWidth).from(x, y), A, B); inA.set(u); inB.set(v); });
+function coords() {
+  const q = point(), rows = [['got', 'Now (a, b)', codeAB(q, A, B)], ['want', 'Correct (u, v)', [inA.value, inB.value]]];
+  kit.$('#coords tbody').replaceChildren(...rows.map(([k, n, p]) => kit.el('tr', {},
+    kit.el('td', {}, kit.el('i', { className: 'key ' + k }), ' ' + n), ...p.map(t => kit.el('td', {}, fmt(t, 2) + (t < 0 || t > 1 ? ' (outside)' : ''))), kit.el('td', {}, inside(p) ? 'Yes' : 'No'))));
+}
+function changed() {
+  const k = V.dot(A, B); r1a(fmt(100 * accepted(A, B), 0) + '%'); r1b('100%');
+  r1c(fmt(100 / (1 - k * k / (V.dot(A, A) * V.dot(B, B))), 0) + '%'); r1d(fmt(Math.acos(k / V.len(A) / V.len(B)) * 180 / Math.PI, 0) + '°');
+  drawShape(); drawProj(); coords();
+}
+changed();
+
+/* ---- figure 2: render of the real buddha light above a floor ---- */
+const O = [-3, 9, -2], [SA, SB] = PRE.buddha, LI = 6, RHO = .5, EXP = 2.5, HALF = 14;
+const cr = V.cross(SA, SB), AREA = V.len(cr), NORM = V.norm(cr);
+const box = [0, 1, 2].map(i => { const v = [O, V.add(O, SA), V.add(O, SB), V.add(V.add(O, SA), SB)].map(p => p[i]); return [Math.min(...v) - 1e-4, Math.max(...v) + 1e-4]; });
+const hitsBox = (o, d) => { let a = 0, b = Infinity; for (let i = 0; i < 3; i++) { let s = (box[i][0] - o[i]) / d[i], t = (box[i][1] - o[i]) / d[i]; if (s > t) [s, t] = [t, s]; a = Math.max(a, s); b = Math.min(b, t); } return a <= b; };
+/* floor radiance = integral over the light. Light samples cover the real shape where test_intersect agrees; BSDF samples
+   cover everything test_intersect and the BVH box accept. Where both apply, the MIS weights add up to 1. */
+const shift = c => Math.max(0, Math.cos(Math.acos(Math.min(1, c)) * 1.002)) / c;
+const K = 14, corners = hitCorners(SA, SB), CA = V.sub(corners[1], corners[0]), CB = V.sub(corners[3], corners[0]), CAREA = V.len(V.cross(CA, CB));
+const grid = (a, b, area, keep) => { const out = []; for (let i = 0; i < K; i++) for (let j = 0; j < K; j++) { const q = V.add(V.mul(a, (i + .5) / K), V.mul(b, (j + .5) / K)); out.push([V.add(O, q), area / K / K, keep(q)]); } return out; };
+const onLight = grid(SA, SB, AREA, q => inside(codeAB(q, SA, SB))), onHit = grid(CA, CB, CAREA, () => true);
+function floorAt(x, z) {
+  const o = [x, 0, z]; let got = 0, want = 0;
+  const term = p => { const v = V.sub(p, o), d2 = V.dot(v, v), d = V.mul(v, 1 / Math.sqrt(d2)), cl = -V.dot(NORM, d), cs = d[1]; if (cl <= 0 || cs <= 0) return null;
+    const pl = d2 / (cl * AREA), pb = cs / Math.PI, s = pl * pl + pb * pb; return { d, cs, g: RHO / Math.PI * LI * cs * cl / d2, wl: pl * pl / s, wb: pb * pb / s }; };
+  for (const [p, dA, ok] of onLight) { const t = term(p); if (!t) continue; want += t.g * dA; if (ok) got += t.g * dA * t.wl * shift(t.cs); }
+  for (const [p, dA] of onHit) { const t = term(p); if (t && hitsBox(o, t.d)) got += t.g * dA * t.wb; }
+  return { got, want };
+}
+const G = 40, cells = []; for (let j = 0; j <= G; j++) for (let i = 0; i <= G; i++) cells.push(floorAt(-HALF + 2 * HALF * i / G, -HALF + 2 * HALF * j / G));
+const look = (x, z, k) => { const u = (x + HALF) / (2 * HALF) * G, v = (z + HALF) / (2 * HALF) * G, i = Math.min(G - 1, u | 0), j = Math.min(G - 1, v | 0), a = u - i, b = v - j, c = (p, q) => cells[q * (G + 1) + p][k];
+  return kit.lerp(kit.lerp(c(i, j), c(i + 1, j), a), kit.lerp(c(i, j + 1), c(i + 1, j + 1), a), b); };
+const orbit = kit.slider('#c3', { label: 'Camera angle', min: 0, max: 90, value: 25, fmt: v => fmt(v, 0) + '°', on: () => { aim(); dg(); dw(); } });
+const W = 330, H = 270, tan = .5; let cam, fw, rt, up;
+function aim() { const t = orbit.value * Math.PI / 180, T = [-1, 5.4, -.5]; cam = V.add(T, [20 * Math.sin(t), 1.2, -20 * Math.cos(t)]); fw = V.norm(V.sub(T, cam)); rt = V.norm(V.cross([0, 1, 0], fw)); up = V.cross(fw, rt); }
+aim();
+const ray = (x, y, k) => {
+  const d = V.norm(V.add(fw, V.add(V.mul(rt, (2 * x / W - 1) * tan * W / H), V.mul(up, (1 - 2 * y / H) * tan))));
+  const t = V.dot(V.sub(O, cam), NORM) / V.dot(NORM, d);
+  if (t > 0) { const q = V.sub(V.add(cam, V.mul(d, t)), O); if (k === 'want' ? inside(trueUV(q, SA, SB)) : inside(codeAB(q, SA, SB)) && hitsBox(cam, d)) return V.dot(NORM, d) < 0 ? LI * EXP : 0; }
+  if (d[1] >= 0) return .012; const s = -cam[1] / d[1], X = cam[0] + d[0] * s, Z = cam[2] + d[2] * s;
+  return Math.abs(X) > HALF || Math.abs(Z) > HALF ? .012 : EXP * look(X, Z, k);
+};
+const shade = k => (x, y) => { let s = 0; for (const [a, b] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) s += Math.min(1, ray(x + a, y + b, k)) / 4; return [s, s, s]; };
+const dg = kit.image('#imgGot', W, H, shade('got')), dw = kit.image('#imgWant', W, H, shade('want'));
+const best = cells.reduce((m, c) => c.want > m.want ? c : m), sum = k => cells.reduce((s, c) => s + c[k], 0);
+kit.readout('#r3', 'Brightest floor point, now', 'got')(fmt(best.got, 3)); kit.readout('#r3', 'Same point, correct', 'want')(fmt(best.want, 3)); kit.readout('#r3', 'Light reaching this floor, now', 'got')(fmt(100 * sum('got') / sum('want'), 0) + '% of correct');
+</script>
+</body>
+</html>

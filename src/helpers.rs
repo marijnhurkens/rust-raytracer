@@ -3,9 +3,9 @@ use std::ops::{Mul, Sub, SubAssign};
 
 use nalgebra::indexing::MatrixIndex;
 use nalgebra::{
-    ArrayStorage, ClosedSubAssign, Point2, Point3, RealField, Scalar, Vector2, Vector3, U1, U3,
+    ArrayStorage, ClosedSubAssign, Point2, Point3, RealField, Scalar, U1, U3, Vector2, Vector3,
 };
-use rand::{rng, Rng};
+use rand::{Rng, rng};
 use yaml_rust::Yaml;
 
 #[derive(Debug)]
@@ -179,11 +179,7 @@ pub fn yaml_into_u32(yaml: &Yaml) -> u32 {
 
 pub fn max_dimension_vec_3<T: Scalar + PartialOrd>(v: Vector3<T>) -> usize {
     if v.x > v.y {
-        if v.x > v.z {
-            0
-        } else {
-            2
-        }
+        if v.x > v.z { 0 } else { 2 }
     } else if v.y > v.z {
         1
     } else {
@@ -228,11 +224,7 @@ pub fn spherical_theta(v: Vector3<f64>) -> f64 {
 pub fn spherical_phi(v: Vector3<f64>) -> f64 {
     let p = v.x.atan2(v.z);
 
-    if p < 0.0 {
-        p + 2.0 * PI
-    } else {
-        p
-    }
+    if p < 0.0 { p + 2.0 * PI } else { p }
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use super::helpers::fresnel::{FresnelDielectric, FresnelTrait};
 use super::helpers::microfacet_distribution::{
     MicrofacetDistribution, TrowbridgeReitzDistribution,
 };
-use super::{BXDFtrait, BXDFTYPES};
+use super::{BXDFTYPES, BXDFtrait};
 
 #[derive(Debug, Copy, Clone)]
 pub struct MicrofacetReflection {

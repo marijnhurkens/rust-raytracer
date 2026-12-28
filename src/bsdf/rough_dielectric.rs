@@ -6,7 +6,7 @@ use crate::bsdf::helpers::{cos_theta, same_hemisphere};
 use crate::bsdf::microfacet_reflection::MicrofacetReflection;
 use crate::bsdf::microfacet_transmission::MicrofacetTransmission;
 use crate::bsdf::specular_transmission::TransportMode;
-use crate::bsdf::{BXDFtrait, BXDFTYPES};
+use crate::bsdf::{BXDFTYPES, BXDFtrait};
 use crate::renderer::{debug_write_pixel_f64_on_bounce, debug_write_pixel_on_bounce};
 
 /// Rough dielectric BSDF that couples reflection and transmission via Fresnel.

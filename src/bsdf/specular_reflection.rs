@@ -2,7 +2,7 @@ use nalgebra::{Point2, Point3, Vector3};
 
 use crate::bsdf::helpers::fresnel::{Fresnel, FresnelDielectric, FresnelTrait};
 use crate::bsdf::helpers::{abs_cos_theta, cos_theta};
-use crate::bsdf::{BXDFtrait, BXDFTYPES};
+use crate::bsdf::{BXDFTYPES, BXDFtrait};
 
 #[derive(Debug, Clone, Copy)]
 pub struct SpecularReflection {
@@ -29,7 +29,7 @@ impl BXDFtrait for SpecularReflection {
     }
 
     fn pdf(&self, _wo: Vector3<f64>, _wi: Vector3<f64>) -> f64 {
-        1.0
+        0.0
     }
 
     fn sample_f(&self, _point: Point2<f64>, wo: Vector3<f64>) -> (Vector3<f64>, f64, Vector3<f64>) {

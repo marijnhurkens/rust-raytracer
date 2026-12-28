@@ -1,5 +1,7 @@
 use nalgebra::{Point3, Vector2, Vector3};
 
+use std::fmt;
+
 use crate::lights::area::AreaLight;
 use crate::lights::distant::DistantLight;
 use crate::lights::infinite_area::InfiniteAreaLight;
@@ -67,6 +69,17 @@ pub struct LightEmittingSample {
 pub struct LightEmittingPdf {
     pub pdf_position: f64,
     pub pdf_direction: f64,
+}
+
+impl fmt::Display for Light {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Light::Point(x) => write!(f, "point"),
+            Light::Area(x) => write!(f, "area"),
+            Light::Distant(x) => write!(f, "distant"),
+            Light::InfiniteArea(x) => write!(f, "infinite_area"),
+        }
+    }
 }
 
 impl Light {

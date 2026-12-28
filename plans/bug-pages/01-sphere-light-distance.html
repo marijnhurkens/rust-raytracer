@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bug 1: Sphere lights ignore distance</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<h1>Sphere lights ignore distance</h1>
+<p class="lede">Move a lamp away from a floor and the floor should get darker, with the square of the distance. In this raytracer it hardly changes. Floors under a sphere light look evenly lit, and small far-away lights are much too strong. You can see it in the <code>mis</code> scene, which has four sphere lights.</p>
+<p class="where"><code>src/objects/sphere.rs:181</code>, <code>Sphere::pdf</code>. Confidence: cause confirmed (measured, and changing only this pdf gave the expected value).</p>
+
+<figure class="fig">
+  <div class="controls" id="c1"></div>
+  <div class="cols">
+    <div><p class="pane-title"><i class="key got"></i>What the code does now</p><canvas id="imgGot" aria-label="Floor under a sphere light, current code"></canvas></div>
+    <div><p class="pane-title"><i class="key want"></i>Correct</p><canvas id="imgWant" aria-label="Floor under a sphere light, correct"></canvas></div>
+  </div>
+  <div class="reads" id="r1"></div>
+  <figcaption>A sphere light (radiance 1) above a grey floor (albedo 0.5). Each pixel is the average the renderer would converge to, worked out from the formulas in <code>estimate_direct</code>, so there is no noise. Only direct light is included, and both images are shown 6 times brighter. The readouts give the floor directly under the light, before that brightening. With a large, high light, the current floor is even darkest right under it. That comes from the MIS weights explained below, which use the same wrong pdf.</figcaption>
+</figure>
+
+<figure class="fig">
+  <p class="pane-title">Brightness of the floor directly under the light</p>
+  <div class="legend"><span><i class="key got"></i>Now</span><span><i class="key want"></i>Correct</span></div>
+  <canvas id="chart" aria-label="Reflected radiance against light height"></canvas>
+  <figcaption>Both axes are logarithmic, so inverse-square falloff is a straight line going down. The current result hardly changes once the light is a few radii away. The dashed line is the height you chose above.</figcaption>
+</figure>
+
+<h2>Why: a density over the wrong thing</h2>
+<p>A path tracer estimates an integral by picking random samples and dividing each one by its <b>pdf</b>: how densely samples were placed around it. The pdf has to be measured in the same units as the integral.</p>
+<p><code>estimate_direct</code> adds up light over all <i>directions</i> around the floor point. A set of directions is measured as a <b>solid angle</b>: the area it covers on a sphere of radius 1. So the pdf must say how densely the samples fill the directions.</p>
+<p>The light picks points spread evenly over its own <i>surface</i>, and reports that density instead:</p>
+<pre><code>fn pdf(&amp;self, interaction: &amp;Interaction, wi: Vector3&lt;f64&gt;) -&gt; f64 {
+    <mark>1.0 / self.area()</mark>
+}</code></pre>
+<p>Neither <code>interaction</code> (the floor point) nor <code>wi</code> (the direction) is used. This function can't know how far away the light is.</p>
+
+<figure class="fig">
+  <div class="controls" id="c2"></div>
+  <canvas id="angle" aria-label="Equal patches of a sphere light projected onto a unit circle around the floor point"></canvas>
+  <div class="reads" id="r2"></div>
+  <figcaption>Drag the light. Its surface is divided into 24 equal patches, one sample each. The patches never change, but seen from the floor point they squeeze into a smaller part of the unit circle, so the samples lie closer together in direction. This is a 2D slice of a 3D situation. The numbers are for the full 3D sphere, for the patch closest to the point.</figcaption>
+</figure>
+
+<h2>The missing factor</h2>
+<p>A small patch with area <code>dA</code> at distance <code>d</code>, tilted by an angle θ away from you, covers a solid angle of</p>
+<pre><code>dω = |cos θ| · dA / d²</code></pre>
+<p>Same samples, smaller region: the density per solid angle goes up by the inverse of that.</p>
+<pre><code>pdf over directions = pdf over area · d² / |cos θ|</code></pre>
+<p>That <code>d²</code> is the whole inverse-square law. <code>estimate_direct</code> has no separate falloff term. It divides by the pdf, and the falloff is meant to come out of that division:</p>
+<pre><code>let weight = power_heuristic(1, light_pdf, 1, scattering_pdf);
+weight_light_sample = weight;
+direct_irradiance +=
+    f.component_mul(&amp;irradiance_sample.irradiance) * weight / <mark>light_pdf</mark>;</code></pre>
+<p class="where"><code>src/tracer.rs</code>, in <code>estimate_direct</code>. The highlighted value is where the wrong pdf arrives.</p>
+<p>The same wrong number also goes into <code>power_heuristic</code>. That function shares the work between light sampling and BSDF sampling (<b>MIS</b>, multiple importance sampling), and it can only compare two pdfs that have the same units.</p>
+<p>Read PBRT 14.2.2 for sampling light shapes, and 5.5 for changing integration variables. PBRT then goes further and samples only the cone of directions the sphere covers, so no samples land on the back of the light.</p>
+
+<h2>How to investigate</h2>
+<p><b>Hint:</b> compare this function with <code>Rectangle::pdf</code>, which does the conversion. What should the pdf be for a direction that misses the sphere?</p>
+<p>A good test has an exact answer. Directly below a sphere light of radius <code>r</code>, with its centre at height <code>D</code>, the floor's reflected radiance is <code>albedo · L · r² / D²</code>.</p>
+<details open><summary>The measured test, next to this page's own calculation</summary>
+  <div class="scroll"><table id="tbl"><thead><tr><th>Distance</th><th>Measured in the raytracer</th><th>This page, now</th><th>This page, correct</th><th>albedo · L · r² / D²</th></tr></thead><tbody></tbody></table></div>
+  <p class="cap">Radius 0.5, L = 1, albedo 0.5.</p>
+</details>
+<details><summary>Question: what should happen to the image if you scale the whole scene up 10 times, light and camera included?</summary>
+  <div>
+  <p>Nothing. Every solid angle stays the same. But <code>1 / area</code> depends on the unit of length, so the current result does change. That is a quick sign that a pdf has the wrong units.</p>
+  <div class="scroll"><table id="scale"><thead><tr><th>Scene scale</th><th>Radius</th><th>Distance</th><th>Now</th><th>Correct</th></tr></thead><tbody></tbody></table></div>
+  <p class="cap">At a large scale the light pdf becomes tiny, so MIS gives nearly all the weight to BSDF sampling. That part doesn't divide by the wrong pdf, which is why the result comes closer to correct there.</p>
+  </div>
+</details>
+<details><summary>Question: about half the sampled points are on the back of the sphere. Is that a second bug?</summary>
+  <p>No. Those samples correctly return zero, because <code>irradiance_at_point</code> checks which way the surface faces. The average stays right, but half the work is wasted, which gives more noise. That is the problem PBRT's cone sampling solves.</p>
+</details>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(1);
+const { V, f: fmt } = kit, PI = Math.PI, ALBEDO = 0.5, L = 1, EXPOSURE = 6;
+
+/* Bsdf::f multiplies by this (src/bsdf.rs, shift_cos_in) */
+const shift = c => Math.max(0, Math.cos(Math.acos(Math.min(1, c)) * 1.002)) / c;
+
+/* Expected value of estimate_direct for a floor point at horizontal distance s from the foot of the light.
+   got : light sampling with pdf 1/area + BSDF sampling, both MIS weighted, as in tracer.rs
+   want: the exact integral of f * L * cos over the cone the sphere covers */
+function floor(s, h, r, NA = 14, NP = 20) {
+  const D = Math.hypot(s, h), axis = [-s / D, h / D, 0], side = [h / D, s / D, 0], up = [0, 0, 1];
+  const pl = 1 / (4 * PI * r * r), f = ALBEDO / PI;
+  let light = 0, bsdf = 0, want = 0;
+  // light sampling: average over uniformly placed points; only the part facing the floor point emits towards it
+  const c0 = r / D;
+  for (let i = 0; i < NA; i++) {
+    const ca = c0 + (1 - c0) * (i + .5) / NA, sa = Math.sqrt(1 - ca * ca);
+    for (let j = 0; j < NP; j++) {
+      const p = 2 * PI * (j + .5) / NP, n = V.add(V.mul(axis, -ca), V.add(V.mul(side, sa * Math.cos(p)), V.mul(up, sa * Math.sin(p))));
+      const cos = V.norm(V.add(V.mul(axis, D), V.mul(n, r)))[1]; if (cos <= 0) continue;
+      const pb = cos / PI, w = pl * pl / (pl * pl + pb * pb);
+      light += f * shift(cos) * L * cos * w / pl * (1 - c0) / 2 / (NA * NP);
+    }
+  }
+  // directions inside the cone
+  const cm = Math.sqrt(1 - c0 * c0), dw = 2 * PI * (1 - cm) / (NA * NP);
+  for (let i = 0; i < NA; i++) {
+    const ca = 1 - (1 - cm) * (i + .5) / NA, sa = Math.sqrt(Math.max(0, 1 - ca * ca));
+    for (let j = 0; j < NP; j++) {
+      const p = 2 * PI * (j + .5) / NP, cos = axis[1] * ca + side[1] * sa * Math.cos(p); if (cos <= 0) continue;
+      const pb = cos / PI, w = pb * pb / (pb * pb + pl * pl);
+      want += f * L * cos * dw; bsdf += f * L * cos * w * dw;
+    }
+  }
+  return { got: light + bsdf, want };
+}
+
+/* ---- figure 1: two small renders ---- */
+const W = 330, H = 250, cam = [0, 5, -18], tan = 0.42, S_MAX = 4000, N = 400;
+let lut, state;
+const sH = kit.slider('#c1', { label: 'Height of the light', min: 1, max: 10, value: 5, fmt: v => fmt(v, 1), on: update });
+const sR = kit.slider('#c1', { label: 'Radius of the light', min: .1, max: .8, value: .5, fmt: v => fmt(v, 2), on: update });
+const fwd = V.norm(V.sub([0, 4.2, 0], cam)), right = V.norm(V.cross([0, 1, 0], fwd)), upv = V.cross(fwd, right);
+const trace = (x, y, k) => {
+  const d = V.norm(V.add(fwd, V.add(V.mul(right, (2 * x / W - 1) * tan * W / H), V.mul(upv, (1 - 2 * y / H) * tan))));
+  const { h, r } = state, oc = V.sub(cam, [0, h, 0]), b = V.dot(oc, d);
+  if (b * b - V.dot(oc, oc) + r * r > 0 && b < 0) return L * EXPOSURE;
+  if (d[1] >= 0) return 0;
+  const t = -cam[1] / d[1], s = Math.hypot(cam[0] + d[0] * t, cam[2] + d[2] * t);
+  const u = Math.min(1, s / S_MAX) ** .25 * N, i = Math.min(N - 1, u | 0);
+  return EXPOSURE * kit.lerp(lut[i][k], lut[i + 1][k], u - i);
+};
+const shade = k => (x, y) => {
+  let s = 0; for (const [a, b] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) s += Math.min(1, trace(x + a, y + b, k)); s /= 4;
+  return [s, s, s];
+};
+const rGot = kit.readout('#r1', 'Floor under the light, now', 'got'), rWant = kit.readout('#r1', 'Correct', 'want'), rX = kit.readout('#r1', 'Now compared to correct', null);
+
+let curve = [];
+const setup = () => {
+  const h = sH.value, r = sR.value; state = { h, r };
+  lut = Array.from({ length: N + 1 }, (_, i) => floor(S_MAX * (i / N) ** 4, h, r));
+  curve = Array.from({ length: 91 }, (_, i) => { const x = 20 ** (i / 90); return [x, floor(0, x, r)]; });
+};
+setup();
+const drawGot = kit.image('#imgGot', W, H, shade('got')), drawWant = kit.image('#imgWant', W, H, shade('want'));
+const drawChart = kit.lineChart('#chart', () => ({
+  x: [1, 20], y: [1e-5, 1], xLog: true, yLog: true, xLabel: 'Height of the light', yLabel: 'Reflected radiance',
+  xTicks: [1, 2, 5, 10, 20], yTicks: [1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1], xFmt: v => String(+v.toFixed(1)), yFmt: v => String(+v.toPrecision(3)),
+  marker: state.h, series: [{ name: 'Now', key: 'got', pts: curve.map(([x, y]) => [x, y.got]) }, { name: 'Correct', key: 'want', pts: curve.map(([x, y]) => [x, y.want]) }],
+}));
+const reads = () => { const v = floor(0, state.h, state.r); rGot(fmt(v.got, 4)); rWant(fmt(v.want, 5)); const q = v.got / v.want; rX(q.toFixed(q < 10 ? 1 : 0) + ' ×'); };
+function update() { setup(); drawGot(); drawWant(); drawChart(); reads(); }
+reads();
+
+/* ---- figure 2: solid angle ---- */
+const R = .5, A = 4 * PI * R * R; let D = 2.2;
+const LIM = [1.7, 6];
+const sD = kit.slider('#c2', { label: 'Distance to the light', min: LIM[0], max: LIM[1], value: D, fmt: v => fmt(v, 1), on: v => { D = v; drawAngle(); angleReads(); } });
+const geo = w => { const u = (w - 24) / 7.1; return { u, x: 12 + .45 * u, y: 1.25 * u + 22 }; };
+const drawAngle = kit.canvas('#angle', w => Math.round(2.5 * geo(w).u + 44), (ctx, w, h, c) => {
+  const { u, x, y } = geo(w), lx = x + D * u, small = w < 500;
+  ctx.save(); ctx.strokeStyle = c.rule; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(x, y, u, -PI / 2, PI / 2); ctx.stroke(); ctx.restore();
+  const n = 24;
+  for (let i = 0; i < n; i++) {
+    const a = 2 * PI * (i + .5) / n, px = D + R * Math.cos(a), py = R * Math.sin(a), vis = -(px * Math.cos(a) + py * Math.sin(a)) > 0;
+    ctx.save(); ctx.strokeStyle = c.light; ctx.globalAlpha = vis ? 1 : .3; ctx.lineWidth = small ? 4 : 6; ctx.lineCap = 'butt';
+    ctx.beginPath(); ctx.arc(lx, y, R * u, a - PI / n + .035, a + PI / n - .035); ctx.stroke(); ctx.restore();
+    if (!vis) continue;
+    kit.line(ctx, x, y, x + px * u, y + py * u, c.solid, 1);
+    const q = Math.atan2(py, px); kit.dot(ctx, x + u * Math.cos(q), y + u * Math.sin(q), small ? 2.5 : 3.5, c.ink);
+  }
+  const m = Math.asin(R / D);
+  ctx.save(); ctx.strokeStyle = c.want; ctx.globalAlpha = .45; ctx.lineWidth = small ? 7 : 11; ctx.lineCap = 'butt'; ctx.beginPath(); ctx.arc(x, y, u, -m, m); ctx.stroke(); ctx.restore();
+  kit.dot(ctx, x, y, 5, c.ink, c.surface);
+  kit.text(ctx, 'Floor point', x - 8, y + 20, c.ink2, { size: 13, halo: c.surface });
+  kit.text(ctx, 'Unit circle of directions', x + 4, 9, c.ink2, { size: 13, halo: c.surface });
+  kit.text(ctx, 'Light', lx, y + R * u + 18, c.ink2, { size: 13, align: 'center', halo: c.surface });
+});
+kit.drag('#angle', px => { const { u, x } = geo(kit.$('#angle').clientWidth); sD.set(kit.clamp((px - x) / u, ...LIM)); });
+const rA = kit.readout('#r2', 'pdf the code returns', 'got'), rB = kit.readout('#r2', 'pdf over directions', 'want'), rC = kit.readout('#r2', 'Solid angle of the light', null);
+function angleReads() { rA(fmt(1 / A, 3)); rB(fmt((D - R) ** 2 / A, 3)); rC(fmt(2 * PI * (1 - Math.sqrt(1 - R * R / D / D)), 3) + ' sr'); }
+angleReads();
+
+/* ---- tables ---- */
+const row = (id, cells) => kit.$(id + ' tbody').append(kit.el('tr', {}, ...cells.map(t => kit.el('td', {}, t))));
+for (const [d, m] of [[2, '0.109'], [5, '0.115'], [10, '0.119']]) { const v = floor(0, d, .5, 60, 60); row('#tbl', [d, m, fmt(v.got, 3), fmt(v.want, 5), fmt(.5 * .25 / d / d, 5)].map(String)); }
+for (const k of [.1, 1, 10]) { const v = floor(0, 5 * k, .5 * k, 60, 60); row('#scale', ['× ' + k, +(.5 * k).toFixed(2), +(5 * k).toFixed(1), fmt(v.got, 4), fmt(v.want, 4)].map(String)); }
+</script>
+</body>
+</html>

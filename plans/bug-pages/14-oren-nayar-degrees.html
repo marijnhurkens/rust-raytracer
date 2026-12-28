@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bug 14: Oren-Nayar takes degrees as radians</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+  <h1>Oren-Nayar takes degrees as radians</h1>
+  <p class="lede">A <code>MatteMaterial</code> with any roughness above a degree or two looks as rough as possible: flat, and darker than it should be. Turning the roughness up or down changes almost nothing.</p>
+  <p class="where"><code>src/bsdf/oren_nayar.rs:18</code> and <code>src/materials/matte.rs:28-35</code>. Confidence: measured. Scene files always produce <code>UberMaterial</code>, so you only see this when <code>MatteMaterial</code> is used from code.</p>
+
+  <figure class="fig">
+    <div class="controls" id="c1"></div>
+    <div class="cols">
+      <div><p class="pane-title"><i class="key got"></i>Now: σ used as radians</p><canvas id="s0"></canvas></div>
+      <div><p class="pane-title"><i class="key want"></i>Correct: σ converted from degrees</p><canvas id="s1"></canvas></div>
+    </div>
+    <div class="reads" id="r1"></div>
+    <figcaption>A white sphere (reflectance 0.9) with one distant light and no other light. Drag across either sphere to move the probe. The numbers are the brightness at the probe.</figcaption>
+  </figure>
+
+  <h2>What the roughness means</h2>
+  <p>Oren-Nayar describes a surface made of tiny V-shaped grooves. The roughness σ is how much the slopes of those grooves vary, as an <em>angle</em>. At σ = 0 the surface is flat and you get plain Lambertian shading. The larger σ is, the more light goes back towards where it came from, so the lit side looks flatter, like the full moon.</p>
+  <p>This chart follows the equator of the sphere above, from left to right.</p>
+  <figure class="fig">
+    <div class="legend"><span><i class="key got"></i>Now</span><span><i class="key want"></i>Correct</span><span><i class="key third"></i>Lambertian (σ = 0)</span></div>
+    <canvas id="prof"></canvas>
+    <figcaption>At low roughness the correct curve stays close to Lambertian. The current one is already far away from it. The dashed line is the horizontal position of the probe.</figcaption>
+  </figure>
+
+  <h2>Where the angle goes wrong</h2>
+  <p>σ is only used to compute two numbers, A and B. A scales the whole surface down and B adds light back when the view and light directions are close together.</p>
+<pre><code>pub fn new(reflectance_color: Vector3&lt;f64&gt;, roughness: f64) -&gt; Self {
+    let sigma2 = <mark>roughness * roughness</mark>;
+    let a = 1.0 - (sigma2 / (2.0 * (sigma2 + 0.33)));
+    let b = 0.45 * sigma2 / (sigma2 + 0.09);</code></pre>
+  <p class="where"><code>src/bsdf/oren_nayar.rs:17-20</code></p>
+  <p>The constants 0.33 and 0.09 only make sense when σ is in radians: they set how fast A and B change between 0 and π/2, about 1.57. But the value arrives in degrees. With 20, <code>sigma2</code> is 400, the constants no longer matter, and A and B are stuck at their limits of 0.5 and 0.45.</p>
+
+  <figure class="fig">
+    <div class="legend"><span><i class="key got"></i>Now</span><span><i class="key want"></i>Correct</span></div>
+    <div class="cols"><canvas id="ca"></canvas><canvas id="cb"></canvas></div>
+    <div class="reads" id="r2"></div>
+    <figcaption>A and B for every roughness the material accepts. The dashed line is the slider at the top. The numbers are <code>f · π</code> for a white surface with light and camera both 36.9° from the normal, in the same direction. At σ = 20° they match the measured 0.703 and 0.982.</figcaption>
+  </figure>
+
+  <p>The degrees come from the material. It limits the roughness to 0–90, which is a range in degrees:</p>
+<pre><code>let sigma = self.roughness.<mark>clamp(0.0, 90.0)</mark>;
+
+if !self.reflectance_color.is_zero() {
+    if sigma == 0.0 {
+        let lambertian = Lambertian::new(self.reflectance_color);
+        bsdf.add(Bxdf::Lambertian(lambertian));
+    } else {
+        let oren_nayar = OrenNayar::new(self.reflectance_color, <mark>self.roughness</mark>);</code></pre>
+  <p class="where"><code>src/materials/matte.rs:28-35</code></p>
+  <p>There is a second, smaller mistake here. The limited value <code>sigma</code> only decides which model to use. The unlimited <code>self.roughness</code> is passed on, so a roughness of 200 is not brought back to 90.</p>
+
+  <h2>How to investigate</h2>
+  <p>Render the same object with roughness 5, 20 and 80. If the images are nearly the same, the parameter is not doing its job. Then print A and B for each and compare them with the chart.</p>
+  <p>Hint: compare the first line of <code>OrenNayar::new</code> with the constructor in PBRT. Something happens there before σ is squared.</p>
+  <details><summary>Why does roughness 0 still look right?</summary><p>Zero degrees is also zero radians, and <code>MatteMaterial</code> switches to <code>Lambertian</code> for it. That makes the bug look like a jump: 0 is correct, and 1 is already most of the way to maximum roughness.</p></details>
+  <details><summary>If you fix this, which value should reach <code>OrenNayar::new</code>, and who should convert it?</summary><p>Either place works, as long as it is only one of them. PBRT converts inside the BxDF, so its materials keep speaking degrees. Whatever you choose, the unit deserves a mention in the parameter’s name or a comment: a plain <code>f64</code> can’t tell you. And think about which of the two variables in <code>matte.rs</code> you want to pass on.</p></details>
+  <p><strong>Read:</strong> PBRT 8.4.1, Oren-Nayar diffuse reflection.</p>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(14);
+const { V, f, clamp } = kit, PI = Math.PI, RHO = 0.9;
+const AB = s => { const q = s * s; return [1 - q / (2 * (q + 0.33)), 0.45 * q / (q + 0.09)]; }; // OrenNayar::new
+const use = [d => AB(d), d => AB(d * PI / 180)];                                                  // now, correct
+// f * pi for reflectance 1, as in OrenNayar::f, but in world space. n, wo, wi are unit vectors
+const orenNayar = ([a, b], n, wo, wi) => {
+  const co = V.dot(n, wo), ci = V.dot(n, wi), so = Math.sqrt(Math.max(0, 1 - co * co)), si = Math.sqrt(Math.max(0, 1 - ci * ci));
+  let mc = 0;
+  if (si > 1e-4 && so > 1e-4) mc = Math.max(0, clamp((V.dot(wo, wi) - co * ci) / (so * si), -1, 1)); // cos(phi_i - phi_o)
+  const [sa, tb] = Math.abs(ci) > Math.abs(co) ? [so, si / Math.abs(ci)] : [si, so / Math.abs(co)];
+  return a + b * mc * sa * tb;
+};
+const sig = kit.slider('#c1', { label: 'Roughness σ', min: 0, max: 90, step: 1, value: 20, fmt: v => v + '°', on: () => up() });
+const la = kit.slider('#c1', { label: 'Light angle', min: -80, max: 80, step: 1, value: 25, fmt: v => v === 0 ? '0° (behind the camera)' : Math.abs(v) + (v < 0 ? '° left' : '° right'), on: () => up() });
+let probe = [0.55, 0.15], coef = [];
+const lightDir = () => { const a = la.value * PI / 180; return [Math.sin(a), 0, Math.cos(a)]; }, wo = [0, 0, 1];
+const bright = (c, x, y) => { const z = 1 - x * x - y * y; if (z <= 0) return 0; const n = [x, y, Math.max(1e-3, Math.sqrt(z))], l = lightDir(), k = V.dot(n, l); return k <= 0 ? 0 : RHO * k * orenNayar(c, n, wo, l); };
+const R = 0.86;
+/* spheres: a small image, copied to a visible canvas so the probe can be drawn on top */
+const render = i => { const N = 260, cv = document.createElement('canvas'); cv.width = cv.height = N; const x = cv.getContext('2d'), im = x.createImageData(N, N), bg = 0.045;
+  return () => { for (let py = 0; py < N; py++) for (let px = 0; px < N; px++) {
+      let u = (px + .5 - N / 2) / (N / 2) / R, v = -(py + .5 - N / 2) / (N / 2) / R; const r = Math.hypot(u, v), cov = clamp((1 - r) * R * N / 2 + .5);
+      if (r > .999) { u *= .999 / r; v *= .999 / r; }
+      const g = 255 * kit.toSRGB(cov ? cov * bright(coef[i], u, v) + (1 - cov) * bg : bg) + .5, o = 4 * (py * N + px);
+      im.data[o] = im.data[o + 1] = im.data[o + 2] = g; im.data[o + 3] = 255; }
+    x.putImageData(im, 0, 0); return cv; }; };
+const rend = [render(0), render(1)], bmp = [];
+const size = w => Math.min(w, 320), box = (w, h) => ({ x0: (w - h) / 2, s: h });
+const views = [0, 1].map(i => kit.canvas('#s' + i, size, (x, w, h, c) => {
+  x.fillStyle = kit.css([.045, .045, .045]); x.beginPath(); x.roundRect(0, 0, w, h, 6); x.fill();
+  const b = box(w, h); if (bmp[i]) x.drawImage(bmp[i], b.x0, 0, b.s, b.s);
+  const px = b.x0 + b.s / 2 * (1 + probe[0] * R), py = b.s / 2 * (1 - probe[1] * R);
+  x.beginPath(); x.arc(px, py, 8, 0, 7); x.strokeStyle = '#191919'; x.lineWidth = 5; x.stroke(); x.strokeStyle = c[i ? 'want' : 'got']; x.lineWidth = 2.5; x.stroke();
+}));
+for (const i of [0, 1]) kit.drag('#s' + i, (x, y) => { const e = kit.$('#s' + i), b = box(e.clientWidth, e.clientHeight);
+  let u = ((x - b.x0) / b.s * 2 - 1) / R, v = -(y / b.s * 2 - 1) / R; const r = Math.hypot(u, v); if (r > .97) { u *= .97 / r; v *= .97 / r; } probe = [u, v]; light(); });
+const rNow = kit.readout('#r1', 'Now', 'got'), rWant = kit.readout('#r1', 'Correct', 'want'), rDiff = kit.readout('#r1', 'Difference');
+const prof = kit.lineChart('#prof', () => ({ x: [-1, 1], y: [0, 1], xLabel: 'Position across the sphere', yLabel: 'Brightness', xTicks: [-1, -.5, 0, .5, 1], yTicks: [0, .25, .5, .75, 1], xFmt: v => f(v, 1).replace('-0.0', '0.0').replace('-', '−'), yFmt: v => f(v, 2), marker: probe[0],
+  series: [{ name: 'Lambertian', key: 'third', f: x => bright([1, 0], clamp(x, -.999, .999), 0) }, { name: 'Now', key: 'got', f: x => bright(coef[0], clamp(x, -.999, .999), 0) }, { name: 'Correct', key: 'want', f: x => bright(coef[1], clamp(x, -.999, .999), 0) }] }), 270);
+const ab = (sel, k, label, y, ticks) => kit.lineChart(sel, () => ({ x: [0, 90], y, xLabel: 'σ in degrees', yLabel: label, xTicks: [0, 30, 60, 90], yTicks: ticks, xFmt: v => f(v, 0) + '°', yFmt: v => f(v, 2), marker: sig.value,
+  series: [{ name: 'Now', key: 'got', f: d => use[0](d)[k] }, { name: 'Correct', key: 'want', f: d => use[1](d)[k] }] }), 230);
+const charts = [ab('#ca', 0, 'A: overall scale', [0, 1], [0, .25, .5, .75, 1]), ab('#cb', 1, 'B: light sent back', [0, .5], [0, .1, .2, .3, .4, .5])];
+const q0 = kit.readout('#r2', 'f · π now', 'got'), q1 = kit.readout('#r2', 'f · π correct', 'want');
+const light = () => { views.forEach(v => v()); prof(); const a = bright(coef[0], ...probe), b = bright(coef[1], ...probe);
+  rNow(f(a)); rWant(f(b)); rDiff(b < 1e-6 ? 'in shadow' : (a - b < 0 ? '−' : '+') + f(Math.abs(a / b - 1) * 100, 0) + '%'); };
+let queued = false;
+const up = () => { coef = use.map(g => g(sig.value)); if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; rend.forEach((r, i) => bmp[i] = r()); light(); }); }
+  charts.forEach(c => c()); const n = [0, 0, 1], w = [.6, 0, .8]; q0(f(orenNayar(coef[0], n, w, w))); q1(f(orenNayar(coef[1], n, w, w))); };
+up();
+</script>
+</body>
+</html>

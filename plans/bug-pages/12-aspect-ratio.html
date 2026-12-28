@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bug 12: Non-square images are stretched</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .stage { display: grid; place-items: center; background: var(--sunken); border-radius: 8px; aspect-ratio: 1; }
+  .fig .stage canvas { width: auto; border-radius: 3px; }
+</style>
+<main>
+  <h1>Non-square images are stretched</h1>
+  <p class="lede">The camera always looks through a square window and then spreads that square over the whole image. In a wide render,
+    spheres become wide ellipses. In a tall one they become tall. All current scenes are square, so you don't see it today.</p>
+  <p class="where"><code>src/camera.rs:42</code> and <code>src/main.rs:332</code>. Confidence: measured.</p>
+
+  <figure class="fig">
+    <div class="controls" id="ctl"></div>
+    <div class="cols">
+      <div><p class="pane-title"><i class="key got"></i>Now</p><div class="stage"><canvas id="got"></canvas></div></div>
+      <div><p class="pane-title"><i class="key want"></i>Correct</p><div class="stage"><canvas id="want"></canvas></div></div>
+    </div>
+    <div class="reads" id="reads"></div>
+    <figcaption>A simple scene, ray traced in this page with the same raster-to-camera mapping as <code>Camera::new</code>. The camera points at
+      the middle sphere, which should look round. Both are scaled to fit the frame. In a very wide view, spheres near the edge also stretch in the correct image. That is
+      normal perspective, not this bug.</figcaption>
+  </figure>
+
+  <h2>The field of view on each axis</h2>
+  <p>The <em>field of view</em> is the angle the camera can see. The code gives both axes the same angle, whatever the image shape. A wide
+    image should see further to the sides instead.</p>
+  <figure class="fig">
+    <div class="legend"><span><i class="key got"></i>Now</span><span><i class="key want"></i>Correct</span></div>
+    <div class="cols">
+      <div><p class="pane-title">From above: left to right</p><canvas id="top"></canvas></div>
+      <div><p class="pane-title">From the side: up and down</p><canvas id="side"></canvas></div>
+    </div>
+    <div class="scroll"><table id="fovtable"></table></div>
+    <figcaption>This follows the sliders above. Where the two agree, only the blue edge is visible because it is drawn on top.</figcaption>
+  </figure>
+
+  <h2>Why this happens</h2>
+  <h3>1. The screen window decides what fits in the picture</h3>
+  <p>The <em>screen window</em> is the rectangle on the plane in front of the camera that ends up in the image. In
+    <code>src/main.rs:332</code> it is a fixed 2 × 2 square:</p>
+<pre><code>Bounds {
+    <mark>p_min: Point2::new(-1.0, -1.0),</mark>
+    <mark>p_max: Point2::new(1.0, 1.0),</mark>
+},</code></pre>
+  <h3>2. The pixels divide up that window</h3>
+  <p><code>Camera::new</code> scales the window to the image size, for each axis separately. If a square window is divided into 200
+    columns but only 100 rows, every pixel covers a tall, narrow piece of the scene. The screen then shows that piece as a square
+    pixel, and that is the stretch.</p>
+  <figure class="fig">
+    <div class="controls" id="shape"></div>
+    <div class="cols">
+      <div><p class="pane-title"><i class="key got"></i>Now</p><canvas id="wgot"></canvas></div>
+      <div><p class="pane-title"><i class="key want"></i>Correct</p><canvas id="wwant"></canvas></div>
+    </div>
+    <figcaption>The screen window, divided into pixels. Each cell stands for a block of 20 × 20 pixels. The circle is what the camera
+      really sees. Cells should be square for it to stay a circle in the image.</figcaption>
+  </figure>
+  <h3>3. The aspect ratio is computed but dropped</h3>
+  <p><code>main.rs:296</code> calculates width divided by height and passes it on. <code>Camera::new</code> accepts it and never reads it:</p>
+<pre><code>pub fn new(
+    position: Point3&lt;f64&gt;,
+    target: Point3&lt;f64&gt;,
+    <mark>aspect_ratio: f64,</mark>
+    fov: f64,</code></pre>
+  <h3>4. What correct looks like</h3>
+  <p>PBRT keeps the shorter axis at -1 to 1 and makes the window wider on the longer axis, in proportion to the image. The field of view
+    setting then applies to the shorter axis, and pixels are square again. For 200 × 100 at 90°, the image sees 126.9° across and 90° up and down.</p>
+  <p class="where">PBRT 6.2 (projective camera models).</p>
+
+  <h2>How to investigate</h2>
+  <p>PBRT makes the screen window wider on the longer axis and leaves the matrices alone. Before changing anything, the existing test in
+    <code>camera.rs</code> is a good starting point: it measures the angle between the leftmost and rightmost ray of a 100 × 100 film.</p>
+  <details><summary>What would that test measure for a 200 × 100 film, left to right and top to bottom?</summary>
+    <p>With the current code, 90° both ways at <code>fov</code> 90. The correct result is 90° for the shorter axis and
+      2 · atan(2) = 126.9° for the longer one.</p></details>
+  <details><summary>Why is the correct angle 126.9° and not 180°, if the image is twice as wide?</summary>
+    <p>The window is flat. Making it twice as wide doubles the <em>tangent</em> of the half angle, not the angle. tan(45°) = 1 becomes 2,
+      and atan(2) = 63.4° on each side. A flat window can never reach 180°.</p></details>
+</main>
+<script src="assets/kit.js"></script>
+<script>
+kit.page(12);
+const { $, f } = kit, rad = Math.PI / 180;
+let W = 200, H = 100, fov = 60;
+/* screen window half sizes: what main.rs passes, and what PBRT would use */
+const win = { got: () => [1, 1], want: () => W > H ? [W / H, 1] : [1, H / W] };
+/* raster -> camera direction. Same as raster_to_camera: undo the raster scaling, then undo perspective(fov) */
+const dir = (which, x, y) => { const [sx, sy] = win[which](), t = Math.tan(fov * rad / 2); return [(2 * x / W - 1) * sx * t, (1 - 2 * y / H) * sy * t, 1]; };
+const angles = which => [0, 1].map(i => 2 * Math.atan(win[which]()[i] * Math.tan(fov * rad / 2)) / rad);
+
+/* ---------- scene: three spheres, checker floor, gridded back wall; camera at the origin looking along +z ---------- */
+const S = [[0, 0, 6, 1.25, [.78, .22, .12]], [-4.3, -.35, 8, .9, [.12, .4, .7]], [4.3, -.35, 8, .9, [.85, .6, .12]], [0, 4.1, 8.5, .8, [.2, .55, .3]]], SUN = kit.V.norm([-.5, .8, -.6]);
+function shade(d) {
+  const l = Math.hypot(...d), dx = d[0] / l, dy = d[1] / l, dz = d[2] / l; let t = 1e9, n, col;
+  for (const s of S) { const b = dx * s[0] + dy * s[1] + dz * s[2], q = b * b - (s[0] ** 2 + s[1] ** 2 + s[2] ** 2 - s[3] ** 2); if (q > 0) { const u = b - Math.sqrt(q); if (u > 0 && u < t) { t = u; n = [(dx * u - s[0]) / s[3], (dy * u - s[1]) / s[3], (dz * u - s[2]) / s[3]]; col = s[4]; } } }
+  if (dy < 0) { const u = -1.25 / dy; if (u < t && dz * u < 12) { t = u; n = [0, 1, 0]; col = (Math.floor(dx * u) + Math.floor(dz * u)) & 1 ? [.5, .5, .48] : [.2, .2, .2]; } }
+  const u = 12 / dz; if (u < t) { t = u; n = [0, 0, -1]; const g = Math.abs(((dx * u + 1000.5) % 1) - .5) < .04 || Math.abs(((dy * u + 1001.75) % 1) - .5) < .04; col = g ? [.3, .34, .4] : [.62, .66, .7]; }
+  let k = Math.max(0, kit.V.dot(n, SUN));
+  if (n[1] === 1) { const p = [dx * t, dy * t, dz * t]; for (const s of S) { const o = kit.V.sub(p, s), b = kit.V.dot(o, SUN); if (b < 0 && b * b - (kit.V.dot(o, o) - s[3] ** 2) > 0) k = 0; } }
+  k = .28 + .85 * k; return [col[0] * k, col[1] * k, col[2] * k];
+}
+function render(which) {
+  const cv = $('#' + which), q = 2, w = W * q, h = H * q; cv.width = w; cv.height = h;
+  const m = Math.max(W, H) / 96; cv.style.width = W / m + '%'; cv.style.height = H / m + '%'; // longest side fits, pixels stay square
+  const x = cv.getContext('2d'), im = x.createImageData(w, h);
+  for (let j = 0, o = 0; j < h; j++) for (let i = 0; i < w; i++, o += 4) { const c = shade(dir(which, (i + .5) / q, (j + .5) / q)); for (let k = 0; k < 3; k++) im.data[o + k] = 255 * kit.toSRGB(c[k]) + .5; im.data[o + 3] = 255; }
+  x.putImageData(im, 0, 0);
+}
+
+/* ---------- field of view wedges ---------- */
+const wedge = axis => (ctx, w, h, c) => {
+  const ox = axis ? 64 : w / 2, oy = axis ? h / 2 : h - 22, m = Math.sin(Math.max(...['got', 'want'].map(k => angles(k)[axis])) * rad / 2), R = axis ? Math.min(w - 72, (h / 2 - 4) / m) : Math.min(h - 40, (w / 2 - 4) / m);
+  const pt = (a, r) => axis ? [ox + r * Math.cos(a), oy - r * Math.sin(a)] : [ox + r * Math.sin(a), oy - r * Math.cos(a)];
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
+  for (const k of ['got', 'want']) {
+    const a = angles(k)[axis] * rad / 2; ctx.fillStyle = c[k]; ctx.globalAlpha = .14; ctx.beginPath(); ctx.moveTo(ox, oy);
+    for (let i = 0; i <= 40; i++) ctx.lineTo(...pt(-a + 2 * a * i / 40, R)); ctx.fill(); ctx.globalAlpha = 1;
+  }
+  for (const k of ['got', 'want']) { const a = angles(k)[axis] * rad / 2; for (const s of [-1, 1]) kit.line(ctx, ox, oy, ...pt(s * a, R), c[k], 2.5); }
+  ctx.restore();
+  kit.dot(ctx, ox, oy, 6, c.ink, c.surface); axis ? kit.text(ctx, 'camera', ox - 11, oy, c.ink2, { align: 'right' }) : kit.text(ctx, 'camera', ox, oy + 14, c.ink2, { align: 'center' });
+};
+const top_ = kit.canvas('#top', 240, wedge(0)), side = kit.canvas('#side', 240, wedge(1));
+
+/* ---------- screen window grids ---------- */
+const grid = which => (ctx, w, h, c) => {
+  const [sx, sy] = win[which](), far = Math.max(...win.want()), u = Math.min(w, h) / 2 / far * .96, cx = w / 2, cy = h / 2, nx = W / 20, ny = H / 20;
+  ctx.fillStyle = c[which]; ctx.globalAlpha = .12; ctx.fillRect(cx - sx * u, cy - sy * u, 2 * sx * u, 2 * sy * u); ctx.globalAlpha = 1;
+  for (let i = 0; i <= nx; i++) { const x = cx + (2 * i / nx - 1) * sx * u; kit.line(ctx, x, cy - sy * u, x, cy + sy * u, c[which], 1); }
+  for (let i = 0; i <= ny; i++) { const y = cy + (2 * i / ny - 1) * sy * u; kit.line(ctx, cx - sx * u, y, cx + sx * u, y, c[which], 1); }
+  ctx.strokeStyle = c.ink; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(cx, cy, .6 * u, 0, 7); ctx.stroke();
+};
+const gh = w => Math.min(w, 260), g1 = kit.canvas('#wgot', gh, grid('got')), g2 = kit.canvas('#wwant', gh, grid('want'));
+
+/* ---------- controls ---------- */
+const px = v => v + ' px';
+const sw = kit.slider('#ctl', { label: 'Image width', min: 100, max: 300, step: 20, value: W, fmt: px, on: v => { W = v; all(); } });
+const sh = kit.slider('#ctl', { label: 'Image height', min: 100, max: 300, step: 20, value: H, fmt: px, on: v => { H = v; all(); } });
+kit.slider('#ctl', { label: 'Field of view setting', min: 30, max: 90, step: 5, value: fov, fmt: v => v + '°', on: v => { fov = v; all(); } });
+const rs = kit.readout('#reads', 'Middle sphere, width ÷ height now', 'got'), rc = kit.readout('#reads', 'Correct', 'want');
+for (const [t, w, h] of [['200 × 100', 200, 100], ['200 × 200', 200, 200], ['100 × 200', 100, 200]]) kit.button('#shape', t, () => { sw.set(w); sh.set(h); });
+function ratio(which) { // silhouette of the centred sphere: tan of its angular radius, in pixels per axis
+  const t = Math.tan(Math.asin(S[0][3] / S[0][2])), [sx, sy] = win[which](); return (t / sx * W) / (t / sy * H);
+}
+function all() {
+  render('got'); render('want'); rs(f(ratio('got'), 2)); rc(f(ratio('want'), 2));
+  const a = angles('got'), b = angles('want'), d = v => f(v, 1) + '°';
+  $('#fovtable').innerHTML = `<tr><th>Axis<th>Now<th>Correct<tr><td>Left to right<td>${d(a[0])}<td>${d(b[0])}<tr><td>Up and down<td>${d(a[1])}<td>${d(b[1])}`;
+  top_(); side(); g1(); g2();
+}
+all();
+</script>
+</html>

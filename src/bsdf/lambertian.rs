@@ -1,7 +1,7 @@
 use nalgebra::{Point3, Vector3};
 
 use crate::bsdf::helpers::{abs_cos_theta, get_cosine_weighted_in_hemisphere, same_hemisphere};
-use crate::bsdf::{BXDFtrait, BXDFTYPES};
+use crate::bsdf::{BXDFTYPES, BXDFtrait};
 use crate::renderer::debug_write_pixel_f64;
 
 #[derive(Debug, Clone, Copy)]

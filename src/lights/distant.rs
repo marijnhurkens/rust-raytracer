@@ -2,7 +2,7 @@ use std::f64::consts::PI;
 use std::fmt::DebugSet;
 
 use nalgebra::Vector3;
-use nalgebra::{distance_squared, Point3};
+use nalgebra::{Point3, distance_squared};
 
 use crate::lights::{LightEmittingPdf, LightEmittingSample, LightIrradianceSample, LightTrait};
 use crate::renderer::Ray;

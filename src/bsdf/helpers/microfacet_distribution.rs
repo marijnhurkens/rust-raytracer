@@ -199,11 +199,7 @@ impl MicrofacetDistribution for TrowbridgeReitzDistribution {
 
             let sin_theta = (0.0f64).max(1.0 - cos_theta * cos_theta).sqrt();
             let wh = spherical_direction(sin_theta, cos_theta, phi);
-            if !same_hemisphere(wo, wh) {
-                -wh
-            } else {
-                wh
-            }
+            if !same_hemisphere(wo, wh) { -wh } else { wh }
         } else {
             let flip = wo.z < 0.0;
             let wh = TrowbridgeReitzDistribution::trowbridge_reitz_sample(
@@ -213,11 +209,7 @@ impl MicrofacetDistribution for TrowbridgeReitzDistribution {
                 sample_u.x,
                 sample_u.y,
             );
-            if flip {
-                -wh
-            } else {
-                wh
-            }
+            if flip { -wh } else { wh }
         }
     }
 }

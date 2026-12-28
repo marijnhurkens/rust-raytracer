@@ -12,7 +12,7 @@ use crate::lights::Light;
 use crate::materials::Material;
 use crate::objects::ObjectTrait;
 use crate::renderer;
-use crate::renderer::{debug_write_pixel_on_bounce, Ray};
+use crate::renderer::{Ray, debug_write_pixel_on_bounce};
 use crate::surface_interaction::{Interaction, SurfaceInteraction};
 
 #[derive(Debug, Clone)]
@@ -402,11 +402,7 @@ fn compute_shading_position(
 
     let convex = (shading_pos - p_hit).dot(&shading_normal) > 0.0;
 
-    if convex {
-        shading_pos
-    } else {
-        p_hit
-    }
+    if convex { shading_pos } else { p_hit }
 }
 
 impl Bounded<f32, 3> for Triangle {
@@ -446,10 +442,10 @@ mod tests {
     use nalgebra::{Point3, Vector3};
     use tobj::Mesh;
 
-    use crate::materials::matte::MatteMaterial;
     use crate::materials::Material;
-    use crate::objects::triangle::Triangle;
+    use crate::materials::matte::MatteMaterial;
     use crate::objects::ObjectTrait;
+    use crate::objects::triangle::Triangle;
     use crate::renderer::Ray;
 
     #[test]
